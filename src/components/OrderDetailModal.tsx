@@ -11,7 +11,6 @@ import {
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   AlertTriangle,
   Check,
@@ -25,7 +24,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType, storage } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ConfiguracionGeneral,
   MensajeOrden,
@@ -36,6 +35,7 @@ import type {
 } from '../types';
 import { validateChatMessage } from '../utils/chatFilter';
 import { formatMoney, fromUSD } from '../utils/currency';
+import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
 import { playNotificationSound } from '../utils/sound';
 
 interface OrderDetailModalProps {
@@ -76,6 +76,7 @@ export function OrderDetailModal({
   const [notaEntrega, setNotaEntrega] = useState('');
   const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
   const [delivering, setDelivering] = useState(false);
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
 
   // Dispute state (buyer)
   const [showDisputeForm, setShowDisputeForm] = useState(false);
@@ -214,12 +215,7 @@ export function OrderDetailModal({
     try {
       let evidenciaUrl = '';
       if (evidenceFile) {
-        const fileRef = ref(
-          storage,
-          `order_evidence/${orden.id}/${usuario.uid}/${Date.now()}_${evidenceFile.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`
-        );
-        await uploadBytes(fileRef, evidenceFile);
-        evidenciaUrl = await getDownloadURL(fileRef);
+        evidenciaUrl = await compressImageToBase64(evidenceFile);
       }
 
       await updateDoc(doc(db, 'ordenes', orden.id), {
@@ -455,20 +451,34 @@ export function OrderDetailModal({
                 {orden.vendedorNombre}
               </span>
             </div>
-            <div className="col-span-2 pt-2 border-t border-white/5 flex items-center justify-between gap-2">
-              <span className="text-slate-500">
-                Ref. pago:{' '}
-                <span className="font-mono-tabular text-slate-200">{orden.referenciaPago}</span>
-              </span>
+            <div className="col-span-2 pt-2 border-t border-white/5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">
+                  Ref. pago:{' '}
+                  <span className="font-mono-tabular text-slate-200">{orden.referenciaPago}</span>
+                </span>
+                {(isBuyer || usuario.rol === 'superadmin') && orden.comprobantePagoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewImage(orden.comprobantePagoUrl)}
+                    className="text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                  >
+                    Ampliar comprobante
+                  </button>
+                )}
+              </div>
               {(isBuyer || usuario.rol === 'superadmin') && orden.comprobantePagoUrl && (
-                <a
-                  href={orden.comprobantePagoUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-emerald-400 hover:underline shrink-0"
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(orden.comprobantePagoUrl)}
+                  className="block w-full rounded-lg overflow-hidden border border-white/10 bg-[#111722] cursor-pointer"
                 >
-                  Ver comprobante
-                </a>
+                  <img
+                    src={orden.comprobantePagoUrl}
+                    alt={`Comprobante de pago orden ${orden.id}`}
+                    className="w-full h-28 object-contain"
+                  />
+                </button>
               )}
             </div>
           </div>
@@ -493,14 +503,20 @@ export function OrderDetailModal({
               </div>
               <p className="text-xs text-slate-200">{orden.notaEntrega}</p>
               {orden.evidenciaEntregaUrl && (
-                <a
-                  href={orden.evidenciaEntregaUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-block text-xs text-emerald-400 underline"
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(orden.evidenciaEntregaUrl)}
+                  className="block w-full rounded-lg overflow-hidden border border-emerald-500/25 bg-[#090D12] cursor-pointer text-left"
                 >
-                  Ver captura de entrega
-                </a>
+                  <img
+                    src={orden.evidenciaEntregaUrl}
+                    alt={`Captura de entrega orden ${orden.id}`}
+                    className="w-full h-36 object-contain"
+                  />
+                  <span className="block px-2.5 py-1.5 text-[11px] text-emerald-400 border-t border-white/5">
+                    Toca para ampliar captura de entrega
+                  </span>
+                </button>
               )}
             </div>
           )}
@@ -546,8 +562,20 @@ export function OrderDetailModal({
                 </span>
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(e) => setEvidenceFile(e.target.files?.[0] || null)}
+                  accept="image/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    if (file && !isImageFile(file)) {
+                      e.target.value = '';
+                      setEvidenceFile(null);
+                      setActionError(
+                        'Archivo no válido: la captura de respaldo debe ser una imagen (PNG, JPG o WEBP).'
+                      );
+                      return;
+                    }
+                    setActionError('');
+                    setEvidenceFile(file);
+                  }}
                   className="hidden"
                 />
               </label>
@@ -556,7 +584,7 @@ export function OrderDetailModal({
                 disabled={delivering}
                 className="w-full py-2.5 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
               >
-                {delivering ? 'Subiendo respaldo...' : 'Marcar como Entregado'}
+                {delivering ? 'Procesando captura...' : 'Marcar como Entregado'}
               </button>
             </form>
           )}
@@ -771,6 +799,32 @@ export function OrderDetailModal({
           )}
         </div>
       </div>
+
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/90 p-4"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="relative max-w-3xl w-full bg-[#111722] border border-white/15 rounded-xl p-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewImage(null)}
+              aria-label="Cerrar imagen"
+              className="absolute top-3 right-3 p-1.5 rounded-lg bg-black/70 text-white hover:bg-black cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <img
+              src={previewImage}
+              alt="Vista ampliada"
+              className="w-full max-h-[80vh] object-contain rounded-lg"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

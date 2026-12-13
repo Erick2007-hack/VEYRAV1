@@ -14,7 +14,6 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -28,7 +27,7 @@ import {
   Upload,
   Wallet,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType, storage } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   CategoriaOferta,
   ConfiguracionGeneral,
@@ -43,6 +42,7 @@ import type {
 } from '../types';
 import { CATEGORIAS_OFERTA } from '../types';
 import { formatMoney, fromUSD } from '../utils/currency';
+import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
 
 interface SellerDashboardProps {
   usuario: Usuario | null;
@@ -221,10 +221,7 @@ export function SellerDashboard({
 
     setKycLoading(true);
     try {
-      const safeName = docFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const storageRef = ref(storage, `kyc_docs/${usuario.uid}/${Date.now()}_${safeName}`);
-      await uploadBytes(storageRef, docFile);
-      const documentoUrl = await getDownloadURL(storageRef);
+      const documentoUrl = await compressImageToBase64(docFile);
 
       const batch = writeBatch(db);
       const kycRef = doc(db, 'solicitudes_kyc', usuario.uid);
@@ -472,12 +469,24 @@ export function SellerDashboard({
                 <label className="flex items-center gap-3 p-4 rounded-lg bg-[#090D12] border border-dashed border-white/20 hover:border-emerald-500/50 cursor-pointer text-xs text-slate-300">
                   <Upload className="w-5 h-5 text-emerald-400 shrink-0" />
                   <span className="truncate">
-                    {docFile ? docFile.name : 'Seleccionar imagen PNG, JPG o WEBP (máx. 5MB)'}
+                    {docFile ? docFile.name : 'Seleccionar imagen PNG, JPG o WEBP'}
                   </span>
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null;
+                      if (file && !isImageFile(file)) {
+                        e.target.value = '';
+                        setDocFile(null);
+                        setKycError(
+                          'Archivo no válido: sube una imagen (PNG, JPG o WEBP) de tu documento.'
+                        );
+                        return;
+                      }
+                      setKycError('');
+                      setDocFile(file);
+                    }}
                     className="hidden"
                   />
                 </label>
@@ -499,7 +508,7 @@ export function SellerDashboard({
                 disabled={kycLoading}
                 className="w-full py-2.5 px-4 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
               >
-                {kycLoading ? 'Subiendo documento privado...' : 'Enviar Solicitud de Verificación'}
+                {kycLoading ? 'Procesando documento...' : 'Enviar Solicitud de Verificación'}
               </button>
             </form>
           )}

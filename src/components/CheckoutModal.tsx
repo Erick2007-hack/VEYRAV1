@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { Check, CheckCircle2, Copy, Lock, ShieldCheck, Upload, X } from 'lucide-react';
-import { db, handleFirestoreError, OperationType, storage } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ConfiguracionGeneral,
   ConfiguracionPagos,
@@ -12,6 +11,7 @@ import type {
   Usuario,
 } from '../types';
 import { calculateEscrowBreakdown, formatMoney, fromUSD } from '../utils/currency';
+import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
 
 interface CheckoutModalProps {
   oferta: Oferta | null;
@@ -94,13 +94,7 @@ export function CheckoutModal({
 
     setSubmitting(true);
     try {
-      const safeFileName = receiptFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const proofRef = ref(
-        storage,
-        `payment_proofs/${ordenIdDraft}/${usuario.uid}/${Date.now()}_${safeFileName}`
-      );
-      await uploadBytes(proofRef, receiptFile);
-      const comprobantePagoUrl = await getDownloadURL(proofRef);
+      const comprobantePagoUrl = await compressImageToBase64(receiptFile);
 
       const ofertaRef = doc(db, 'ofertas', oferta.id);
       const ordenRef = doc(db, 'ordenes', ordenIdDraft);
@@ -370,12 +364,24 @@ export function CheckoutModal({
               <label className="flex items-center gap-3 p-3.5 rounded-lg bg-[#090D12] border border-dashed border-white/20 hover:border-emerald-500/50 cursor-pointer text-xs text-slate-300">
                 <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span className="truncate">
-                  {receiptFile ? receiptFile.name : 'Subir captura PNG, JPG o WEBP (máx. 5MB)'}
+                  {receiptFile ? receiptFile.name : 'Subir captura de imagen (PNG, JPG o WEBP)'}
                 </span>
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(e) => setReceiptFile(e.target.files?.[0] || null)}
+                  accept="image/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    if (file && !isImageFile(file)) {
+                      e.target.value = '';
+                      setReceiptFile(null);
+                      setErrorMsg(
+                        'Archivo no válido: sube una imagen (PNG, JPG o WEBP) del comprobante.'
+                      );
+                      return;
+                    }
+                    setErrorMsg('');
+                    setReceiptFile(file);
+                  }}
                   className="hidden"
                 />
               </label>
@@ -393,7 +399,7 @@ export function CheckoutModal({
               className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-sm hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
-              {submitting ? 'Subiendo comprobante...' : 'Enviar Comprobante y Crear Orden'}
+              {submitting ? 'Procesando comprobante...' : 'Enviar Comprobante y Crear Orden'}
             </button>
 
             <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">

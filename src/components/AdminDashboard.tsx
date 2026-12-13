@@ -13,7 +13,6 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   CheckCircle2,
   Clock,
@@ -27,9 +26,10 @@ import {
   Sparkles,
   Upload,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType, storage } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ConfiguracionGeneral,
   ConfiguracionPagos,
@@ -44,6 +44,7 @@ import type {
 } from '../types';
 import { formatMoney, fromUSD } from '../utils/currency';
 import { DEFAULT_GAMES, DEFAULT_PAYMENT_CONFIG } from '../utils/defaultCatalog';
+import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
 import { playNotificationSound } from '../utils/sound';
 
 interface AdminDashboardProps {
@@ -89,6 +90,7 @@ export function AdminDashboard({
   const [soporteWhatsapp, setSoporteWhatsapp] = useState(paymentConfig.soporteWhatsapp);
   const [soporteTelegram, setSoporteTelegram] = useState(paymentConfig.soporteTelegram);
   const [uploadingQr, setUploadingQr] = useState(false);
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
 
   const [adminMsg, setAdminMsg] = useState('');
 
@@ -246,17 +248,18 @@ export function AdminDashboard({
   };
 
   const handleUploadQrImage = async (file: File) => {
+    if (!isImageFile(file)) {
+      setAdminMsg('Archivo no válido: el código QR debe ser una imagen (PNG, JPG o WEBP).');
+      return;
+    }
     setUploadingQr(true);
     setAdminMsg('');
     try {
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const qrRef = ref(storage, `config_qr/qr_${Date.now()}_${safeName}`);
-      await uploadBytes(qrRef, file);
-      const url = await getDownloadURL(qrRef);
-      setImagenQrUrl(url);
-      setAdminMsg('Imagen QR subida a Storage. Pulsa "Guardar Datos de Pago" para publicar.');
+      const base64Url = await compressImageToBase64(file);
+      setImagenQrUrl(base64Url);
+      setAdminMsg('Imagen QR comprimida y lista. Pulsa "Guardar Datos de Pago y Soporte" para publicar.');
     } catch (err) {
-      setAdminMsg(err instanceof Error ? err.message : 'Error subiendo imagen QR.');
+      setAdminMsg(err instanceof Error ? err.message : 'Error procesando imagen QR.');
     } finally {
       setUploadingQr(false);
     }
@@ -657,11 +660,10 @@ export function AdminDashboard({
                       </div>
                     </div>
 
-                    <a
-                      href={ord.comprobantePagoUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="group relative block rounded-lg overflow-hidden border border-white/10 bg-[#090D12]"
+                    <button
+                      type="button"
+                      onClick={() => setPreviewImage(ord.comprobantePagoUrl)}
+                      className="group relative block w-full rounded-lg overflow-hidden border border-white/10 bg-[#090D12] cursor-pointer"
                     >
                       <img
                         src={ord.comprobantePagoUrl}
@@ -673,7 +675,7 @@ export function AdminDashboard({
                         <ExternalLink className="w-3 h-3" />
                         Ver tamaño completo
                       </span>
-                    </a>
+                    </button>
 
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
@@ -923,11 +925,10 @@ export function AdminDashboard({
                 </span>
               </div>
 
-              <a
-                href={k.documentoUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="block rounded-lg overflow-hidden border border-white/10 bg-[#090D12]"
+              <button
+                type="button"
+                onClick={() => setPreviewImage(k.documentoUrl)}
+                className="block w-full rounded-lg overflow-hidden border border-white/10 bg-[#090D12] cursor-pointer"
               >
                 <img
                   src={k.documentoUrl}
@@ -935,7 +936,7 @@ export function AdminDashboard({
                   referrerPolicy="no-referrer"
                   className="w-full h-44 object-cover"
                 />
-              </a>
+              </button>
 
               {k.estado === 'pendiente' && (
                 <div className="flex gap-2">
@@ -1056,24 +1057,40 @@ export function AdminDashboard({
 
               <div>
                 <label className="block text-xs text-slate-400 mb-1">
-                  Imagen QR Binance Pay (Subir o pegar URL)
+                  Imagen QR Binance Pay (Subir imagen o pegar URL)
                 </label>
                 <div className="space-y-2">
-                  <input
-                    type="text"
-                    value={imagenQrUrl}
-                    onChange={(e) => setImagenQrUrl(e.target.value)}
-                    placeholder="https://... (opcional si subes archivo)"
-                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white"
-                  />
+                  {imagenQrUrl.startsWith('data:image/') ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#090D12] border border-emerald-500/30 text-xs text-emerald-300">
+                      <span>Imagen QR comprimida en Base64 lista para guardar</span>
+                      <button
+                        type="button"
+                        onClick={() => setImagenQrUrl('')}
+                        className="text-rose-300 hover:underline shrink-0 cursor-pointer"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      value={imagenQrUrl}
+                      onChange={(e) => setImagenQrUrl(e.target.value)}
+                      placeholder="https://... (opcional si subes imagen)"
+                      className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white"
+                    />
+                  )}
                   <label className="flex items-center gap-2 p-2.5 rounded-lg bg-[#090D12] border border-dashed border-white/20 hover:border-[#F0B90B]/50 cursor-pointer text-xs text-slate-300">
                     <Upload className="w-3.5 h-3.5 text-[#F0B90B]" />
-                    <span>{uploadingQr ? 'Subiendo QR...' : 'Subir imagen QR a Storage'}</span>
+                    <span>
+                      {uploadingQr ? 'Comprimiendo QR...' : 'Subir imagen QR (PNG, JPG o WEBP)'}
+                    </span>
                     <input
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
+                      accept="image/*"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
+                        e.target.value = '';
                         if (f) handleUploadQrImage(f);
                       }}
                       className="hidden"
@@ -1274,6 +1291,32 @@ export function AdminDashboard({
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="relative max-w-3xl w-full bg-[#111722] border border-white/15 rounded-xl p-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewImage(null)}
+              aria-label="Cerrar vista previa"
+              className="absolute top-3 right-3 p-1.5 rounded-lg bg-black/70 text-white hover:bg-black cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <img
+              src={previewImage}
+              alt="Vista previa ampliada"
+              className="w-full max-h-[80vh] object-contain rounded-lg"
+            />
           </div>
         </div>
       )}

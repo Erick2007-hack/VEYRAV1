@@ -79,7 +79,7 @@ service cloud.firestore {
       return data.keys().hasAll(['binancePayId', 'imagenQrUrl', 'nequiNumero', 'nequiTitular', 'instrucciones', 'soporteWhatsapp', 'soporteTelegram', 'updatedAt', 'updatedBy'])
         && data.keys().hasOnly(['binancePayId', 'imagenQrUrl', 'nequiNumero', 'nequiTitular', 'instrucciones', 'soporteWhatsapp', 'soporteTelegram', 'updatedAt', 'updatedBy'])
         && data.binancePayId is string && data.binancePayId.size() >= 2 && data.binancePayId.size() <= 120
-        && data.imagenQrUrl is string && data.imagenQrUrl.size() <= 1000
+        && data.imagenQrUrl is string && data.imagenQrUrl.size() <= 250000
         && data.nequiNumero is string && data.nequiNumero.size() <= 40
         && data.nequiTitular is string && data.nequiTitular.size() <= 100
         && data.instrucciones is string && data.instrucciones.size() <= 600
@@ -147,7 +147,7 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.nombreCompleto is string && data.nombreCompleto.size() >= 3 && data.nombreCompleto.size() <= 120
         && data.whatsapp is string && data.whatsapp.size() >= 7 && data.whatsapp.size() <= 30
-        && data.documentoUrl is string && data.documentoUrl.size() >= 10 && data.documentoUrl.size() <= 1000
+        && data.documentoUrl is string && data.documentoUrl.size() >= 10 && data.documentoUrl.size() <= 250000
         && data.estado in ['pendiente', 'aprobado', 'rechazado']
         && data.notaAdmin is string && data.notaAdmin.size() <= 400
         && data.createdAt is timestamp
@@ -198,9 +198,9 @@ service cloud.firestore {
         && data.tasaCOPSnapshot is number && data.tasaCOPSnapshot >= 100 && data.tasaCOPSnapshot <= 100000
         && data.metodoPago in ['BINANCE_PAY_MANUAL', 'NEQUI_MANUAL']
         && data.referenciaPago is string && data.referenciaPago.size() >= 4 && data.referenciaPago.size() <= 128
-        && data.comprobantePagoUrl is string && data.comprobantePagoUrl.size() >= 10 && data.comprobantePagoUrl.size() <= 1000
+        && data.comprobantePagoUrl is string && data.comprobantePagoUrl.size() >= 10 && data.comprobantePagoUrl.size() <= 250000
         && data.estado in ['verificando_pago', 'pagado_retenido', 'entregado_por_vendedor', 'completado', 'en_disputa', 'reembolsado', 'pago_rechazado']
-        && data.evidenciaEntregaUrl is string && data.evidenciaEntregaUrl.size() <= 1000
+        && data.evidenciaEntregaUrl is string && data.evidenciaEntregaUrl.size() <= 250000
         && data.notaEntrega is string && data.notaEntrega.size() <= 600
         && data.motivoDisputa is string && data.motivoDisputa.size() <= 600
         && data.resolucionAdmin is string && data.resolucionAdmin.size() <= 600
