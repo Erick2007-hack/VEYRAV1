@@ -32,7 +32,8 @@ export type TipoLogAuditoria =
   | 'RETIRO_PAGADO'
   | 'RETIRO_RECHAZADO'
   | 'BONO_REFERIDO'
-  | 'OFERTA_DESTACADA';
+  | 'OFERTA_DESTACADA'
+  | 'RECARGA_COMPLETADA';
 
 export const CATEGORIAS_OFERTA: CategoriaOferta[] = [
   'Monedas',
@@ -271,6 +272,26 @@ export interface Retiro {
   estado: EstadoRetiro;
   notaAdmin: string;
   payoutBatchId?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export type EstadoRecarga = 'pendiente_pago' | 'completado' | 'fallido' | 'expirado';
+
+export interface Recarga {
+  id: string;
+  userId: string;
+  userNombre: string;
+  montoUSD: number;
+  estado: EstadoRecarga;
+  metodo: 'NOWPAYMENTS_USDTBSC';
+  paymentId: string;
+  payAddress: string;
+  payAmount: number;
+  payCurrency: string;
+  nowpaymentsStatus: string;
+  fecha?: Timestamp;
+  completadoAt?: Timestamp;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

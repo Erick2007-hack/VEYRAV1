@@ -35,6 +35,7 @@ import type {
 import { formatMoney, fromUSD } from '../utils/currency';
 import { DEFAULT_CONFIG } from '../utils/defaultCatalog';
 import { buildReferralCode, getRealDeliveryLabel, getSellerTier } from '../utils/sellerTier';
+import { WalletRechargeCard } from './WalletRechargeCard';
 
 interface ProfileReferralsViewProps {
   usuario: Usuario;
@@ -152,7 +153,7 @@ export function ProfileReferralsView({
     <section className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-white">Mi Cuenta y Programa de Referidos</h1>
+          <h1 className="text-2xl font-bold text-white">Mi Billetera, Recargas y Referidos</h1>
           <p className="text-xs text-slate-400 mt-1">
             {usuario.displayName} · {usuario.email} ·{' '}
             <span className={tier.accentClass}>{tier.label}</span>
@@ -164,7 +165,7 @@ export function ProfileReferralsView({
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs font-semibold text-white hover:border-emerald-500/40 self-start cursor-pointer"
         >
           <Wallet className="w-4 h-4 text-emerald-400" />
-          Ir a Billetera / Panel Vendedor
+          Panel Vendedor y Retiros
         </button>
       </div>
 
@@ -219,6 +220,9 @@ export function ProfileReferralsView({
           </div>
         </div>
       </div>
+
+      {/* Buyer Wallet USDT BSC Recharge */}
+      <WalletRechargeCard usuario={usuario} config={config} currency={currency} />
 
       {/* Referral Invite Card */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

@@ -9,6 +9,8 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -27,7 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db } from '../firebase';
 import type {
   ConfiguracionGeneral,
   ConfiguracionPagos,
@@ -77,6 +79,16 @@ const STATUS_DESCRIPTIONS: Record<string, string> = {
   expired: 'Tiempo de pago expirado',
 };
 
+function formatCheckoutError(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    if (err.message.includes('Missing or insufficient permissions')) {
+      return 'Firebase rechazó la escritura por permisos (Missing or insufficient permissions). Verifica que tu sesión esté iniciada e intenta de nuevo.';
+    }
+    return err.message;
+  }
+  return fallback;
+}
+
 export function CheckoutModal({
   oferta,
   sellerProfile,
@@ -102,6 +114,8 @@ export function CheckoutModal({
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [sellerReviews, setSellerReviews] = useState<Resena[]>([]);
   const confirmingOrderRef = useRef(false);
+  const pendingOrderIdRef = useRef<string | null>(null);
+  const stockReservedOrderIdRef = useRef<string | null>(null);
 
   const isAutoMode = (config?.paymentMode || 'automatic') === 'automatic';
   const activeApiKey = (config?.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey).trim();
@@ -120,6 +134,8 @@ export function CheckoutModal({
       setCheckingStatus(false);
       setSellerReviews([]);
       confirmingOrderRef.current = false;
+      pendingOrderIdRef.current = null;
+      stockReservedOrderIdRef.current = null;
 
       if (oferta.vendedorId) {
         void getDocs(
@@ -272,11 +288,13 @@ export function CheckoutModal({
   };
 
   const handleStartAutoPayment = async () => {
-    if (!usuario) {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !usuario) {
+      setErrorMsg('Debes iniciar sesión con tu cuenta antes de generar el enlace de pago.');
       onRequireAuth();
       return;
     }
-    if (usuario.uid === oferta.vendedorId) {
+    if (currentUser.uid === oferta.vendedorId) {
       setErrorMsg('No puedes comprar tus propias ofertas.');
       return;
     }
@@ -288,63 +306,26 @@ export function CheckoutModal({
     setErrorMsg('');
     setSubmitting(true);
     try {
-      const priceAmountUSD = Number(breakdown.totalPagadoUSD.toFixed(2));
-      const npRes = await fetch('https://api.nowpayments.io/v1/payment', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': activeApiKey,
-        },
-        body: JSON.stringify({
-          price_amount: priceAmountUSD,
-          price_currency: 'usd',
-          pay_currency: activeNetwork,
-          order_id: ordenIdDraft,
-          order_description: `${oferta.titulo} x${cantidad}`.slice(0, 120),
-        }),
-      });
-
-      const npData = (await npRes.json().catch(() => ({}))) as {
-        payment_id?: string | number;
-        payment_status?: string;
-        pay_address?: string;
-        pay_amount?: number | string;
-        pay_currency?: string;
-        message?: string;
-      };
-
-      if (!npRes.ok || !npData.payment_id || !npData.pay_address) {
-        throw new Error(
-          npData.message ||
-            'No se pudo generar la orden de pago en NOWPayments. Verifica el monto mínimo o intenta nuevamente.'
-        );
-      }
-
-      const paymentIdStr = String(npData.payment_id);
-      const safeRef =
-        paymentIdStr.length >= 4 ? paymentIdStr.slice(0, 128) : `np_${paymentIdStr}`;
-      const payAddress = String(npData.pay_address);
-      const payAmount = Number(npData.pay_amount) || priceAmountUSD;
-      const payCurrency = String(npData.pay_currency || activeNetwork).toLowerCase();
-      const npStatus = String(npData.payment_status || 'waiting').toLowerCase();
-
+      const activeOrderId = pendingOrderIdRef.current || ordenIdDraft;
       const ofertaRef = doc(db, 'ofertas', oferta.id);
-      const ordenRef = doc(db, 'ordenes', ordenIdDraft);
+      const ordenRef = doc(db, 'ordenes', activeOrderId);
 
-      try {
-        await runTransaction(db, async (tx) => {
-          const ofertaSnap = await tx.get(ofertaRef);
-          if (!ofertaSnap.exists()) {
-            throw new Error('La oferta ya no está disponible.');
-          }
-          const ofertaData = ofertaSnap.data();
-          if (!ofertaData.activa || ofertaData.stock < cantidad) {
-            throw new Error('Stock insuficiente para completar tu pedido.');
-          }
+      // Paso 1: Crear primero la orden en Firestore en estado 'pendiente_pago'
+      if (!pendingOrderIdRef.current) {
+        const ofertaSnap = await getDoc(ofertaRef);
+        if (!ofertaSnap.exists()) {
+          throw new Error('La oferta ya no está disponible.');
+        }
+        const ofertaData = ofertaSnap.data();
+        if (!ofertaData.activa || Number(ofertaData.stock ?? 0) < cantidad) {
+          throw new Error('Stock insuficiente para completar tu pedido.');
+        }
 
-          tx.set(ordenRef, {
-            compradorId: usuario.uid,
-            compradorNombre: usuario.displayName,
+        const pendingRef = `pendiente_${activeOrderId.slice(-8)}`;
+        try {
+          await setDoc(ordenRef, {
+            compradorId: currentUser.uid,
+            compradorNombre: usuario.displayName || currentUser.displayName || 'Comprador',
             vendedorId: oferta.vendedorId,
             vendedorNombre: oferta.vendedorNombre,
             ofertaId: oferta.id,
@@ -357,16 +338,11 @@ export function CheckoutModal({
             comisionVendedorUSD: breakdown.comisionVendedorUSD,
             montoNetoVendedorUSD: breakdown.montoNetoVendedorUSD,
             totalPagadoUSD: breakdown.totalPagadoUSD,
-            tasaCOPSnapshot: config.tasaCOP,
+            tasaCOPSnapshot: Number(config?.tasaCOP ?? 4200) || 4200,
             metodoPago: 'NOWPAYMENTS_AUTO',
-            referenciaPago: safeRef,
+            referenciaPago: pendingRef,
             comprobantePagoUrl: 'nowpayments_auto',
-            nowpaymentsPaymentId: paymentIdStr,
-            nowpaymentsAddress: payAddress,
-            nowpaymentsPayAmount: payAmount,
-            nowpaymentsPayCurrency: payCurrency,
-            nowpaymentsStatus: npStatus,
-            estado: 'verificando_pago',
+            estado: 'pendiente_pago',
             evidenciaEntregaUrl: '',
             notaEntrega: '',
             motivoDisputa: '',
@@ -375,22 +351,115 @@ export function CheckoutModal({
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-
-          tx.update(ofertaRef, {
-            stock: ofertaData.stock - cantidad,
-            lastOrderId: ordenIdDraft,
-            updatedAt: serverTimestamp(),
-          });
-        });
-      } catch (fsErr) {
-        if (fsErr instanceof Error && fsErr.message.includes('Missing or insufficient permissions')) {
-          handleFirestoreError(fsErr, OperationType.WRITE, `ordenes/${ordenIdDraft}`);
+          pendingOrderIdRef.current = activeOrderId;
+        } catch (createErr) {
+          console.error('Error guardando orden pendiente_pago:', createErr);
+          throw new Error(
+            formatCheckoutError(
+              createErr,
+              'No se pudo registrar la orden inicial en la base de datos.'
+            )
+          );
         }
-        throw fsErr;
+
+        // Reserva de stock en la oferta sin bloquear el flujo principal si falla
+        if (stockReservedOrderIdRef.current !== activeOrderId) {
+          try {
+            await runTransaction(db, async (tx) => {
+              const snap = await tx.get(ofertaRef);
+              if (!snap.exists()) return;
+              const currentStock = Number(snap.data().stock ?? 0);
+              if (currentStock >= cantidad) {
+                tx.update(ofertaRef, {
+                  stock: currentStock - cantidad,
+                  lastOrderId: activeOrderId,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            });
+            stockReservedOrderIdRef.current = activeOrderId;
+          } catch (stockErr) {
+            console.warn('No se pudo descontar stock automáticamente:', stockErr);
+          }
+        }
+      }
+
+      // Paso 2: Solicitar la dirección/wallet de pago a NOWPayments
+      const priceAmountUSD = Number(breakdown.totalPagadoUSD.toFixed(2));
+      const npRes = await fetch('https://api.nowpayments.io/v1/payment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': activeApiKey,
+        },
+        body: JSON.stringify({
+          price_amount: priceAmountUSD,
+          price_currency: 'usd',
+          pay_currency: activeNetwork,
+          order_id: activeOrderId,
+          order_description: `${oferta.titulo} x${cantidad}`.slice(0, 120),
+        }),
+      });
+
+      const npRawText = await npRes.text();
+      let npData: {
+        payment_id?: string | number;
+        payment_status?: string;
+        pay_address?: string;
+        pay_amount?: number | string;
+        pay_currency?: string;
+        message?: string;
+        error?: string;
+      } = {};
+      try {
+        npData = npRawText ? (JSON.parse(npRawText) as typeof npData) : {};
+      } catch {
+        npData = {};
+      }
+
+      if (!npRes.ok || !npData.payment_id || !npData.pay_address) {
+        const apiDetail =
+          npData.message ||
+          npData.error ||
+          npRawText ||
+          `Error HTTP ${npRes.status} en NOWPayments`;
+        throw new Error(
+          `NOWPayments no pudo generar la wallet (${npRes.status}): ${apiDetail}`
+        );
+      }
+
+      const paymentIdStr = String(npData.payment_id);
+      const safeRef =
+        paymentIdStr.length >= 4 ? paymentIdStr.slice(0, 128) : `np_${paymentIdStr}`;
+      const payAddress = String(npData.pay_address);
+      const payAmount = Number(npData.pay_amount) || priceAmountUSD;
+      const payCurrency = String(npData.pay_currency || activeNetwork).toLowerCase();
+      const npStatus = String(npData.payment_status || 'waiting').toLowerCase();
+
+      // Paso 3: Actualizar la orden con los datos de NOWPayments y pasar a 'verificando_pago'
+      try {
+        await updateDoc(ordenRef, {
+          estado: 'verificando_pago',
+          referenciaPago: safeRef,
+          nowpaymentsPaymentId: paymentIdStr,
+          nowpaymentsAddress: payAddress,
+          nowpaymentsPayAmount: payAmount,
+          nowpaymentsPayCurrency: payCurrency,
+          nowpaymentsStatus: npStatus,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (updateErr) {
+        console.error('Error actualizando orden con wallet NOWPayments:', updateErr);
+        throw new Error(
+          formatCheckoutError(
+            updateErr,
+            'Se generó la wallet en NOWPayments pero falló al guardarse en la orden.'
+          )
+        );
       }
 
       setActiveAutoOrder({
-        ordenId: ordenIdDraft,
+        ordenId: activeOrderId,
         paymentId: paymentIdStr,
         payAddress,
         payAmount,
@@ -399,7 +468,7 @@ export function CheckoutModal({
       });
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Error generando dirección de depósito USDT.'
+        formatCheckoutError(err, 'Error generando dirección de depósito USDT.')
       );
     } finally {
       setSubmitting(false);
@@ -408,11 +477,13 @@ export function CheckoutModal({
 
   const handleSubmitManualPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!usuario) {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !usuario) {
+      setErrorMsg('Debes iniciar sesión con tu cuenta antes de enviar el comprobante.');
       onRequireAuth();
       return;
     }
-    if (usuario.uid === oferta.vendedorId) {
+    if (currentUser.uid === oferta.vendedorId) {
       setErrorMsg('No puedes comprar tus propias ofertas.');
       return;
     }
@@ -450,74 +521,68 @@ export function CheckoutModal({
       const ofertaRef = doc(db, 'ofertas', oferta.id);
       const ordenRef = doc(db, 'ordenes', ordenIdDraft);
 
-      try {
-        await runTransaction(db, async (tx) => {
-          const [ofertaSnap, refSnap] = await Promise.all([tx.get(ofertaRef), tx.get(refDoc)]);
-          if (!ofertaSnap.exists()) {
-            throw new Error('La oferta ya no está disponible.');
-          }
-          if (refSnap.exists()) {
-            throw new Error(
-              'Este ID de transacción ya fue utilizado en una orden previa. Verifica tu comprobante.'
-            );
-          }
-          const ofertaData = ofertaSnap.data();
-          if (!ofertaData.activa || ofertaData.stock < cantidad) {
-            throw new Error('Stock insuficiente para completar tu pedido.');
-          }
-
-          tx.set(refDoc, {
-            ordenId: ordenIdDraft,
-            compradorId: usuario.uid,
-            createdAt: serverTimestamp(),
-          });
-
-          tx.set(ordenRef, {
-            compradorId: usuario.uid,
-            compradorNombre: usuario.displayName,
-            vendedorId: oferta.vendedorId,
-            vendedorNombre: oferta.vendedorNombre,
-            ofertaId: oferta.id,
-            ofertaTitulo: oferta.titulo,
-            juegoNombre: oferta.juegoNombre,
-            categoria: oferta.categoria,
-            cantidad,
-            precioSubtotalUSD: breakdown.precioSubtotalUSD,
-            comisionCompradorUSD: breakdown.comisionCompradorUSD,
-            comisionVendedorUSD: breakdown.comisionVendedorUSD,
-            montoNetoVendedorUSD: breakdown.montoNetoVendedorUSD,
-            totalPagadoUSD: breakdown.totalPagadoUSD,
-            tasaCOPSnapshot: config.tasaCOP,
-            metodoPago,
-            referenciaPago: cleanRef,
-            referenciaPagoNorm: refKey,
-            comprobantePagoUrl,
-            estado: 'verificando_pago',
-            evidenciaEntregaUrl: '',
-            notaEntrega: '',
-            motivoDisputa: '',
-            resolucionAdmin: '',
-            resenado: false,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-
-          tx.update(ofertaRef, {
-            stock: ofertaData.stock - cantidad,
-            lastOrderId: ordenIdDraft,
-            updatedAt: serverTimestamp(),
-          });
-        });
-      } catch (fsErr) {
-        if (fsErr instanceof Error && fsErr.message.includes('Missing or insufficient permissions')) {
-          handleFirestoreError(fsErr, OperationType.WRITE, `ordenes/${ordenIdDraft}`);
+      await runTransaction(db, async (tx) => {
+        const [ofertaSnap, refSnap] = await Promise.all([tx.get(ofertaRef), tx.get(refDoc)]);
+        if (!ofertaSnap.exists()) {
+          throw new Error('La oferta ya no está disponible.');
         }
-        throw fsErr;
-      }
+        if (refSnap.exists()) {
+          throw new Error(
+            'Este ID de transacción ya fue utilizado en una orden previa. Verifica tu comprobante.'
+          );
+        }
+        const ofertaData = ofertaSnap.data();
+        if (!ofertaData.activa || Number(ofertaData.stock ?? 0) < cantidad) {
+          throw new Error('Stock insuficiente para completar tu pedido.');
+        }
+
+        tx.set(refDoc, {
+          ordenId: ordenIdDraft,
+          compradorId: currentUser.uid,
+          createdAt: serverTimestamp(),
+        });
+
+        tx.set(ordenRef, {
+          compradorId: currentUser.uid,
+          compradorNombre: usuario.displayName || currentUser.displayName || 'Comprador',
+          vendedorId: oferta.vendedorId,
+          vendedorNombre: oferta.vendedorNombre,
+          ofertaId: oferta.id,
+          ofertaTitulo: oferta.titulo,
+          juegoNombre: oferta.juegoNombre,
+          categoria: oferta.categoria,
+          cantidad,
+          precioSubtotalUSD: breakdown.precioSubtotalUSD,
+          comisionCompradorUSD: breakdown.comisionCompradorUSD,
+          comisionVendedorUSD: breakdown.comisionVendedorUSD,
+          montoNetoVendedorUSD: breakdown.montoNetoVendedorUSD,
+          totalPagadoUSD: breakdown.totalPagadoUSD,
+          tasaCOPSnapshot: Number(config?.tasaCOP ?? 4200) || 4200,
+          metodoPago,
+          referenciaPago: cleanRef,
+          referenciaPagoNorm: refKey,
+          comprobantePagoUrl,
+          estado: 'verificando_pago',
+          evidenciaEntregaUrl: '',
+          notaEntrega: '',
+          motivoDisputa: '',
+          resolucionAdmin: '',
+          resenado: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.update(ofertaRef, {
+          stock: Number(ofertaData.stock ?? 0) - cantidad,
+          lastOrderId: ordenIdDraft,
+          updatedAt: serverTimestamp(),
+        });
+      });
 
       onOrderCreated(ordenIdDraft);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Error registrando el comprobante de pago.');
+      console.error('Error enviando comprobante manual:', err);
+      setErrorMsg(formatCheckoutError(err, 'Error registrando el comprobante de pago.'));
     } finally {
       setSubmitting(false);
     }
@@ -681,7 +746,11 @@ export function CheckoutModal({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setCantidad((q) => Math.max(1, q - 1))}
+                  onClick={() => {
+                    pendingOrderIdRef.current = null;
+                    setOrdenIdDraft(`ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+                    setCantidad((q) => Math.max(1, q - 1));
+                  }}
                   className="w-7 h-7 rounded-md bg-[#161E2E] text-white font-semibold hover:bg-slate-700 cursor-pointer"
                 >
                   -
@@ -691,7 +760,11 @@ export function CheckoutModal({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setCantidad((q) => Math.min(oferta.stock, q + 1))}
+                  onClick={() => {
+                    pendingOrderIdRef.current = null;
+                    setOrdenIdDraft(`ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+                    setCantidad((q) => Math.min(oferta.stock, q + 1));
+                  }}
                   className="w-7 h-7 rounded-md bg-[#161E2E] text-white font-semibold hover:bg-slate-700 cursor-pointer"
                 >
                   +

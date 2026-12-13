@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { MessageSquare, ShieldCheck } from 'lucide-react';
+import { MessageSquare, ShieldCheck, Wallet } from 'lucide-react';
 import type { ConfiguracionGeneral, Moneda, Orden, Usuario } from '../types';
 import { formatMoney, fromUSD } from '../utils/currency';
 
@@ -9,6 +9,7 @@ interface OrdersViewProps {
   currency: Moneda;
   config: ConfiguracionGeneral;
   onSelectOrder: (ordenId: string) => void;
+  onGoToWallet?: () => void;
 }
 
 export function OrdersView({
@@ -17,6 +18,7 @@ export function OrdersView({
   currency,
   config,
   onSelectOrder,
+  onGoToWallet,
 }: OrdersViewProps) {
   const [filter, setFilter] = useState<'todas' | 'activas' | 'disputa' | 'completadas'>('todas');
 
@@ -76,7 +78,18 @@ export function OrdersView({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-[#111722] border border-white/10 rounded-lg self-start overflow-x-auto max-w-full">
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          {onGoToWallet && (
+            <button
+              type="button"
+              onClick={onGoToWallet}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+            >
+              <Wallet className="w-3.5 h-3.5" />
+              Recargar Billetera
+            </button>
+          )}
+          <div className="flex items-center gap-1 p-1 bg-[#111722] border border-white/10 rounded-lg overflow-x-auto max-w-full">
           {(
             [
               { id: 'todas', label: `Todas (${safeOrders.length})` },
@@ -98,6 +111,7 @@ export function OrdersView({
               {tab.label}
             </button>
           ))}
+          </div>
         </div>
       </div>
 

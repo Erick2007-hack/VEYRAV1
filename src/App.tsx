@@ -51,7 +51,6 @@ import {
   SUPERADMIN_EMAIL,
 } from './types';
 import type {
-  AdminRegistry,
   CategoriaOferta,
   ConfiguracionGeneral,
   ConfiguracionPagos,
@@ -220,7 +219,6 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [usuario, setUsuario] = useState<Usuario | null>(null);
-  const [adminRegistry, setAdminRegistry] = useState<AdminRegistry | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('catalogo');
   const [currency, setCurrency] = useState<Moneda>('USD');
@@ -283,30 +281,12 @@ export default function App() {
       setFbUser(user);
       if (!user) {
         setUsuario(null);
-        setAdminRegistry(null);
         setAuthReady(true);
         return;
       }
 
       const isMasterAdmin = user.email === SUPERADMIN_EMAIL && user.emailVerified === true;
-      let isAdminFromRegistry = false;
-      if (user.emailVerified) {
-        try {
-          const admSnap = await getDoc(doc(db, 'admins', user.uid));
-          if (admSnap.exists()) {
-            isAdminFromRegistry = true;
-            setAdminRegistry(admSnap.data() as AdminRegistry);
-          } else {
-            setAdminRegistry(null);
-          }
-        } catch {
-          setAdminRegistry(null);
-        }
-      } else {
-        setAdminRegistry(null);
-      }
-
-      const hasAdminAccess = isMasterAdmin || isAdminFromRegistry;
+      const hasAdminAccess = isMasterAdmin;
       const userRef = doc(db, 'usuarios', user.uid);
       const pubRef = doc(db, 'perfiles_publicos', user.uid);
 
@@ -476,21 +456,8 @@ export default function App() {
       }
     );
 
-    const unsubAdmin = fbUser.emailVerified
-      ? onSnapshot(
-          doc(db, 'admins', fbUser.uid),
-          (snap) => {
-            setAdminRegistry(snap.exists() ? (snap.data() as AdminRegistry) : null);
-          },
-          () => {
-            setAdminRegistry(null);
-          }
-        )
-      : undefined;
-
     return () => {
       unsubUser();
-      if (unsubAdmin) unsubAdmin();
     };
   }, [authReady, fbUser]);
 
@@ -849,9 +816,7 @@ export default function App() {
   }, [fbUser, favoritos, publicProfiles]);
 
   const isPrincipalAdmin = Boolean(fbUser?.emailVerified && fbUser?.email === SUPERADMIN_EMAIL);
-  const isVerifiedAdmin = Boolean(
-    fbUser?.emailVerified && (isPrincipalAdmin || usuario?.rol === 'superadmin' || adminRegistry)
-  );
+  const isVerifiedAdmin = isPrincipalAdmin;
 
   const allUserOrders = useMemo(() => {
     const map = new Map<string, Orden>();
@@ -1004,7 +969,6 @@ export default function App() {
       ]);
     }
     await signOut(auth);
-    setAdminRegistry(null);
     setActiveTab('catalogo');
   };
 
@@ -1347,6 +1311,7 @@ export default function App() {
             currency={currency}
             config={config}
             onSelectOrder={(id) => setSelectedOrderId(id)}
+            onGoToWallet={() => setActiveTab('perfil')}
           />
         )}
 
@@ -1415,7 +1380,6 @@ export default function App() {
           <AdminDashboard
             usuario={usuario}
             isPrincipalAdmin={isPrincipalAdmin}
-            adminRecord={adminRegistry}
             config={config}
             paymentConfig={paymentConfig}
             currency={currency}

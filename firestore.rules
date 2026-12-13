@@ -41,12 +41,7 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isPrincipalAdmin()
-        || (
-          isSignedIn()
-          && request.auth.token.email_verified == true
-          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-        );
+      return isPrincipalAdmin();
     }
 
     function getTasaCOP() {
@@ -488,7 +483,7 @@ service cloud.firestore {
     function isValidLogAuditoria(data) {
       return data.keys().hasAll(['tipo', 'referenciaId', 'actorUid', 'actorNombre', 'targetUid', 'montoUSD', 'detalle', 'createdAt'])
         && data.keys().hasOnly(['tipo', 'referenciaId', 'actorUid', 'actorNombre', 'targetUid', 'montoUSD', 'detalle', 'createdAt'])
-        && data.tipo in ['PAGO_APROBADO', 'LIBERACION_ESCROW', 'DISPUTA_ABIERTA', 'DISPUTA_RESUELTA', 'RETIRO_SOLICITADO', 'RETIRO_PAGADO', 'RETIRO_RECHAZADO', 'BONO_REFERIDO', 'OFERTA_DESTACADA']
+        && data.tipo in ['PAGO_APROBADO', 'LIBERACION_ESCROW', 'DISPUTA_ABIERTA', 'DISPUTA_RESUELTA', 'RETIRO_SOLICITADO', 'RETIRO_PAGADO', 'RETIRO_RECHAZADO', 'BONO_REFERIDO', 'OFERTA_DESTACADA', 'RECARGA_COMPLETADA']
         && isValidId(data.referenciaId)
         && isValidId(data.actorUid)
         && data.actorNombre is string && data.actorNombre.size() >= 1 && data.actorNombre.size() <= 80
@@ -496,6 +491,54 @@ service cloud.firestore {
         && data.montoUSD is number && data.montoUSD >= 0 && data.montoUSD <= 1000000
         && data.detalle is string && data.detalle.size() >= 2 && data.detalle.size() <= 400
         && data.createdAt is timestamp;
+    }
+
+    function isValidRecarga(data) {
+      return data.keys().hasAll([
+          'userId',
+          'userNombre',
+          'montoUSD',
+          'estado',
+          'metodo',
+          'paymentId',
+          'payAddress',
+          'payAmount',
+          'payCurrency',
+          'nowpaymentsStatus',
+          'fecha',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'userNombre',
+          'montoUSD',
+          'estado',
+          'metodo',
+          'paymentId',
+          'payAddress',
+          'payAmount',
+          'payCurrency',
+          'nowpaymentsStatus',
+          'fecha',
+          'completadoAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userNombre is string && data.userNombre.size() >= 1 && data.userNombre.size() <= 80
+        && data.montoUSD is number && data.montoUSD > 0 && data.montoUSD <= 100000
+        && data.estado in ['pendiente_pago', 'completado', 'fallido', 'expirado']
+        && data.metodo == 'NOWPAYMENTS_USDTBSC'
+        && data.paymentId is string && data.paymentId.size() <= 128
+        && data.payAddress is string && data.payAddress.size() <= 160
+        && data.payAmount is number && data.payAmount >= 0 && data.payAmount <= 1000000
+        && data.payCurrency is string && data.payCurrency.size() <= 40
+        && data.nowpaymentsStatus is string && data.nowpaymentsStatus.size() <= 40
+        && data.fecha is timestamp
+        && (!('completadoAt' in data) || data.completadoAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // ------------------------------------------------------------------
@@ -536,24 +579,10 @@ service cloud.firestore {
       allow delete: if isValidId(juegoId) && isSuperAdmin();
     }
 
-    // 3. Admins Registry
+    // 3. Admins Registry (deshabilitado para terceros: solo SuperAdmin maestro)
     match /admins/{uid} {
-      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
-      allow list: if isSuperAdmin();
-      allow create: if isValidId(uid)
-        && isSuperAdmin()
-        && isValidAdminRegistry(incoming())
-        && incoming().uid == uid
-        && incoming().createdAt == request.time;
-      allow update: if isValidId(uid)
-        && isSuperAdmin()
-        && isValidAdminRegistry(incoming())
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
-        && (existing().email != 'ericsantiagoenriquezgamboa@gmail.com' || isPrincipalAdmin());
-      allow delete: if isValidId(uid)
-        && isSuperAdmin()
-        && existing().email != 'ericsantiagoenriquezgamboa@gmail.com';
+      allow get, list: if isPrincipalAdmin();
+      allow create, update, delete: if false;
     }
 
     // 4. Usuarios (Blindaje estricto de saldos, referidos y roles)
@@ -722,6 +751,20 @@ service cloud.firestore {
             && approxEqual(
               incoming().saldoDisponible,
               existing().saldoDisponible - getFeaturedPriceUSD()
+            )
+          )
+          // Tier 2l: Acreditación atómica de Recarga de Billetera en saldoDisponible
+          || (
+            isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['saldoDisponible', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && get(/databases/$(database)/documents/recargas/$(incoming().lastOrderId)).data.userId == uid
+            && get(/databases/$(database)/documents/recargas/$(incoming().lastOrderId)).data.estado == 'pendiente_pago'
+            && get(/databases/$(database)/documents/recargas/$(incoming().lastOrderId)).data.paymentId.size() >= 1
+            && getAfter(/databases/$(database)/documents/recargas/$(incoming().lastOrderId)).data.estado == 'completado'
+            && approxEqual(
+              incoming().saldoDisponible,
+              existing().saldoDisponible + get(/databases/$(database)/documents/recargas/$(incoming().lastOrderId)).data.montoUSD
             )
           )
         );
@@ -1250,6 +1293,75 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (isSuperAdmin() || incoming().actorUid == request.auth.uid);
       allow update, delete: if false;
+    }
+
+    // 16. Recargas de Billetera Compradores (NOWPayments USDT BSC)
+    match /recargas/{recargaId} {
+      allow get: if isValidId(recargaId)
+        && (isSuperAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+      allow create: if isValidId(recargaId)
+        && isSignedIn()
+        && isValidRecarga(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().estado == 'pendiente_pago'
+        && incoming().paymentId == ''
+        && incoming().payAddress == ''
+        && incoming().payAmount == 0
+        && incoming().fecha == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(recargaId)
+        && isSignedIn()
+        && isValidRecarga(incoming())
+        && incoming().userId == existing().userId
+        && incoming().montoUSD == existing().montoUSD
+        && incoming().metodo == existing().metodo
+        && incoming().fecha == existing().fecha
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            existing().userId == request.auth.uid
+            && existing().estado == 'pendiente_pago'
+            && (
+              (
+                existing().paymentId == ''
+                && incoming().estado == 'pendiente_pago'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['paymentId', 'payAddress', 'payAmount', 'payCurrency', 'nowpaymentsStatus', 'updatedAt'])
+                && incoming().paymentId.size() >= 1
+                && incoming().payAddress.size() >= 6
+                && incoming().payAmount > 0
+              )
+              || (
+                existing().paymentId.size() >= 1
+                && incoming().estado == 'pendiente_pago'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['nowpaymentsStatus', 'updatedAt'])
+              )
+              || (
+                incoming().estado in ['fallido', 'expirado']
+                && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'nowpaymentsStatus', 'updatedAt'])
+              )
+              || (
+                existing().paymentId.size() >= 1
+                && incoming().estado == 'completado'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'nowpaymentsStatus', 'completadoAt', 'updatedAt'])
+                && (!('completadoAt' in incoming()) || incoming().completadoAt == request.time)
+                && approxEqual(
+                  getAfter(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible,
+                  get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible + existing().montoUSD
+                )
+                && getAfter(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.lastOrderId == recargaId
+              )
+            )
+          )
+        );
+
+      allow delete: if false;
     }
   }
 }

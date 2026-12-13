@@ -31,7 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { db } from '../firebase';
+import { auth, db } from '../firebase';
 import type {
   ConfiguracionGeneral,
   MensajeOrden,
@@ -58,6 +58,7 @@ interface OrderDetailModalProps {
 }
 
 const ESTADO_LABELS: Record<Orden['estado'], { label: string; color: string }> = {
+  pendiente_pago: { label: 'Pendiente de Pago · Esperando Wallet', color: 'text-amber-300' },
   verificando_pago: { label: 'Verificando Pago · Revisión SuperAdmin', color: 'text-amber-300' },
   pagado_retenido: { label: 'Pagado · Escrow retenido', color: 'text-[#F0B90B]' },
   entregado_por_vendedor: { label: 'Entregado · Pendiente de confirmar', color: 'text-emerald-400' },
@@ -406,6 +407,84 @@ export function OrderDetailModal({
     }
   };
 
+  const handleGeneratePendingWallet = async () => {
+    if (!isBuyer || orden.estado !== 'pendiente_pago') return;
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      setActionError('Tu sesión expiró. Inicia sesión nuevamente para generar la wallet.');
+      return;
+    }
+    const apiKey = (config?.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey).trim();
+    const activeNetwork = (config?.preferredNetwork || 'usdtbsc').trim().toLowerCase();
+    if (!apiKey) {
+      setActionError('La pasarela automática NOWPayments no está configurada.');
+      return;
+    }
+
+    setActionError('');
+    setCheckingNp(true);
+    try {
+      const priceAmountUSD = Number(Number(orden.totalPagadoUSD || 0).toFixed(2));
+      const npRes = await fetch('https://api.nowpayments.io/v1/payment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          price_amount: priceAmountUSD,
+          price_currency: 'usd',
+          pay_currency: activeNetwork,
+          order_id: orden.id,
+          order_description: `${orden.ofertaTitulo} x${orden.cantidad}`.slice(0, 120),
+        }),
+      });
+
+      const rawText = await npRes.text();
+      let npData: {
+        payment_id?: string | number;
+        payment_status?: string;
+        pay_address?: string;
+        pay_amount?: number | string;
+        pay_currency?: string;
+        message?: string;
+        error?: string;
+      } = {};
+      try {
+        npData = rawText ? (JSON.parse(rawText) as typeof npData) : {};
+      } catch {
+        npData = {};
+      }
+
+      if (!npRes.ok || !npData.payment_id || !npData.pay_address) {
+        const detail =
+          npData.message || npData.error || rawText || `Error HTTP ${npRes.status}`;
+        throw new Error(`No se pudo generar la wallet en NOWPayments: ${detail}`);
+      }
+
+      const paymentIdStr = String(npData.payment_id);
+      const safeRef =
+        paymentIdStr.length >= 4 ? paymentIdStr.slice(0, 128) : `np_${paymentIdStr}`;
+
+      await updateDoc(doc(db, 'ordenes', orden.id), {
+        estado: 'verificando_pago',
+        referenciaPago: safeRef,
+        nowpaymentsPaymentId: paymentIdStr,
+        nowpaymentsAddress: String(npData.pay_address),
+        nowpaymentsPayAmount: Number(npData.pay_amount) || priceAmountUSD,
+        nowpaymentsPayCurrency: String(npData.pay_currency || activeNetwork).toLowerCase(),
+        nowpaymentsStatus: String(npData.payment_status || 'waiting').toLowerCase(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Error generando la wallet de pago USDT.'
+      );
+    } finally {
+      setCheckingNp(false);
+    }
+  };
+
   const handleMarkDelivered = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSeller || orden.estado !== 'pagado_retenido') return;
@@ -627,7 +706,7 @@ export function OrderDetailModal({
               orden.estado === 'reembolsado' ||
               orden.estado === 'pago_rechazado';
             const activeIndex =
-              orden.estado === 'verificando_pago'
+              orden.estado === 'pendiente_pago' || orden.estado === 'verificando_pago'
                 ? 0
                 : orden.estado === 'pagado_retenido'
                 ? 1
@@ -756,6 +835,31 @@ export function OrderDetailModal({
                 )}
             </div>
           </div>
+
+          {orden.estado === 'pendiente_pago' && (
+            <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-3">
+              <div className="flex items-start gap-3">
+                <Clock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div className="text-xs text-slate-200 space-y-1">
+                  <div className="font-semibold text-amber-300">Orden creada · Pendiente de Pago</div>
+                  <p>
+                    Tu orden ya fue registrada. Genera la dirección USDT para completar el depósito
+                    y activar la custodia Escrow.
+                  </p>
+                </div>
+              </div>
+              {isBuyer && orden.metodoPago === 'NOWPAYMENTS_AUTO' && (
+                <button
+                  type="button"
+                  disabled={checkingNp}
+                  onClick={() => void handleGeneratePendingWallet()}
+                  className="w-full py-2 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
+                >
+                  {checkingNp ? 'Generando Wallet USDT...' : 'Generar Wallet / Pagar ahora'}
+                </button>
+              )}
+            </div>
+          )}
 
           {orden.estado === 'verificando_pago' &&
             (orden.metodoPago === 'NOWPAYMENTS_AUTO' && orden.nowpaymentsAddress ? (

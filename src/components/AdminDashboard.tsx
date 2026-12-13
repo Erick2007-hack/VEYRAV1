@@ -33,15 +33,14 @@ import {
   ShieldCheck,
   Sparkles,
   Upload,
-  UserCog,
   Users,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
 import { db } from '../firebase';
-import { ALL_ADMIN_PERMISSIONS, SUPERADMIN_EMAIL } from '../types';
+import { SUPERADMIN_EMAIL } from '../types';
 import type {
-  AdminRegistry,
   ConfiguracionGeneral,
   ConfiguracionPagos,
   IngresoAdmin,
@@ -50,7 +49,7 @@ import type {
   Moneda,
   Oferta,
   Orden,
-  PermisoAdmin,
+  Recarga,
   Retiro,
   SolicitudKyc,
   TipoLogAuditoria,
@@ -66,7 +65,6 @@ import { playNotificationSound } from '../utils/sound';
 interface AdminDashboardProps {
   usuario: Usuario;
   isPrincipalAdmin?: boolean;
-  adminRecord?: AdminRegistry | null;
   config: ConfiguracionGeneral;
   paymentConfig: ConfiguracionPagos;
   currency: Moneda;
@@ -113,7 +111,6 @@ function downloadCsv(filename: string, rows: string[][]) {
 export function AdminDashboard({
   usuario,
   isPrincipalAdmin = false,
-  adminRecord = null,
   config,
   paymentConfig,
   currency,
@@ -121,20 +118,16 @@ export function AdminDashboard({
   ofertas,
   onInspectOrder,
 }: AdminDashboardProps) {
-  const canAccess = (perm: PermisoAdmin): boolean => {
-    if (isPrincipalAdmin || usuario.email === SUPERADMIN_EMAIL) return true;
-    const perms = adminRecord?.permisos;
-    if (!perms || perms.length === 0) return true;
-    return perms.includes(perm);
-  };
+  const isSingleSuperAdmin = Boolean(isPrincipalAdmin && usuario.email === SUPERADMIN_EMAIL);
+  const canAccess = (): boolean => isSingleSuperAdmin;
 
   const [section, setSection] = useState<AdminSection>('pagos');
   const [kycList, setKycList] = useState<SolicitudKyc[]>([]);
   const [allOrders, setAllOrders] = useState<Orden[]>([]);
+  const [recargasList, setRecargasList] = useState<Recarga[]>([]);
   const [ingresos, setIngresos] = useState<IngresoAdmin[]>([]);
   const [retiros, setRetiros] = useState<Retiro[]>([]);
   const [adminOffers, setAdminOffers] = useState<Oferta[]>(ofertas);
-  const [adminsList, setAdminsList] = useState<AdminRegistry[]>([]);
   const [usersList, setUsersList] = useState<Usuario[]>([]);
   const [auditLogs, setAuditLogs] = useState<LogAuditoria[]>([]);
   const [processingOrderId, setProcessingOrderId] = useState<string | null>(null);
@@ -150,11 +143,6 @@ export function AdminDashboard({
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<'todos' | 'superadmin' | 'vendedor' | 'comprador'>('todos');
 
-  // Team / permissions editor state
-  const [editingAdminUid, setEditingAdminUid] = useState<string | null>(null);
-  const [draftPermisos, setDraftPermisos] = useState<PermisoAdmin[]>(
-    ALL_ADMIN_PERMISSIONS.map((p) => p.id)
-  );
   const [teamBusyUid, setTeamBusyUid] = useState<string | null>(null);
 
   // Config general form
@@ -339,16 +327,19 @@ export function AdminDashboard({
       (err) => console.error('Error cargando ofertas admin:', err)
     );
 
-    const unsubAdmins = onSnapshot(
-      query(collection(db, 'admins'), limit(50)),
-      (snap) => setAdminsList(snap.docs.map((d) => d.data() as AdminRegistry)),
-      (err) => console.error('Error cargando admins:', err)
-    );
-
     const unsubUsers = onSnapshot(
       query(collection(db, 'usuarios'), orderBy('createdAt', 'desc'), limit(80)),
       (snap) => setUsersList(snap.docs.map((d) => d.data() as Usuario)),
       (err) => console.error('Error cargando usuarios:', err)
+    );
+
+    const unsubRecargas = onSnapshot(
+      query(collection(db, 'recargas'), orderBy('createdAt', 'desc'), limit(40)),
+      (snap) =>
+        setRecargasList(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Recarga, 'id'>) }))
+        ),
+      (err) => console.error('Error cargando recargas admin:', err)
     );
 
     const unsubAudit = onSnapshot(
@@ -366,8 +357,8 @@ export function AdminDashboard({
       unsubIngresos();
       unsubRetiros();
       unsubOffers();
-      unsubAdmins();
       unsubUsers();
+      unsubRecargas();
       unsubAudit();
     };
   }, []);
@@ -384,74 +375,72 @@ export function AdminDashboard({
   );
 
   const visibleTabs = useMemo(() => {
-    const defs = [
+    if (!isSingleSuperAdmin) return [];
+    return [
       {
         id: 'pagos' as const,
         label: `Pagos (${pendingPayments.length})`,
         icon: Clock,
-        allowed: canAccess('pagos'),
+        allowed: true,
       },
       {
         id: 'retiros' as const,
         label: `Retiros (${pendingRetiros.length})`,
         icon: ArrowUpRight,
-        allowed: canAccess('retiros'),
+        allowed: true,
       },
       {
         id: 'resumen' as const,
         label: 'Ingresos',
         icon: DollarSign,
-        allowed: isPrincipalAdmin || canAccess('config') || canAccess('pagos'),
+        allowed: true,
       },
       {
         id: 'juegos' as const,
         label: `Juegos (${juegos.length})`,
         icon: Gamepad2,
-        allowed: canAccess('juegos'),
+        allowed: true,
       },
       {
         id: 'kyc' as const,
         label: `KYC (${pendingKyc.length})`,
         icon: Users,
-        allowed: canAccess('kyc'),
+        allowed: true,
       },
       {
         id: 'disputas' as const,
         label: `Disputas (${disputes.length})`,
         icon: Scale,
-        allowed: canAccess('disputas'),
+        allowed: true,
       },
       {
         id: 'auditoria' as const,
         label: `Auditoría (${auditLogs.length})`,
         icon: FileText,
-        allowed: canAccess('auditoria') || canAccess('config'),
+        allowed: true,
       },
       {
         id: 'equipo' as const,
-        label: `Equipo (${adminsList.length + 1})`,
-        icon: UserCog,
-        allowed: canAccess('equipo'),
+        label: `Usuarios (${usersList.length})`,
+        icon: Users,
+        allowed: true,
       },
       {
         id: 'config' as const,
         label: 'Configuración',
         icon: Settings,
-        allowed: canAccess('config'),
+        allowed: true,
       },
     ];
-    return defs.filter((t) => t.allowed);
   }, [
+    isSingleSuperAdmin,
     pendingPayments.length,
     pendingRetiros.length,
     juegos.length,
     pendingKyc.length,
     disputes.length,
     auditLogs.length,
-    adminsList.length,
-    isPrincipalAdmin,
-    adminRecord,
-    usuario.email,
+    usersList.length,
   ]);
 
   useEffect(() => {
@@ -503,14 +492,6 @@ export function AdminDashboard({
         .includes(q);
     });
   }, [allOrders, disputeSearch, disputeFilter]);
-
-  const adminsMap = useMemo(() => {
-    const m = new Map<string, AdminRegistry>();
-    for (const a of adminsList) {
-      if (a?.uid) m.set(a.uid, a);
-    }
-    return m;
-  }, [adminsList]);
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -997,122 +978,6 @@ export function AdminDashboard({
     }
   };
 
-  // Team & Permissions Handlers
-  const openPermEditor = (targetUser: Usuario) => {
-    const existingAdmin = adminsMap.get(targetUser.uid);
-    setEditingAdminUid(targetUser.uid);
-    if (existingAdmin?.permisos && existingAdmin.permisos.length > 0) {
-      setDraftPermisos(existingAdmin.permisos);
-    } else {
-      setDraftPermisos(ALL_ADMIN_PERMISSIONS.map((p) => p.id));
-    }
-  };
-
-  const toggleDraftPerm = (perm: PermisoAdmin) => {
-    setDraftPermisos((prev) =>
-      prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
-    );
-  };
-
-  const handleSaveAdminPermissions = async (targetUser: Usuario) => {
-    if (targetUser.email === SUPERADMIN_EMAIL) return;
-    if (draftPermisos.length === 0) {
-      setAdminMsg('Selecciona al menos un permiso para el administrador.');
-      return;
-    }
-    setAdminMsg('');
-    setTeamBusyUid(targetUser.uid);
-    try {
-      const adminRef = doc(db, 'admins', targetUser.uid);
-      const userRef = doc(db, 'usuarios', targetUser.uid);
-      const pubRef = doc(db, 'perfiles_publicos', targetUser.uid);
-      const [adminSnap, pubSnap] = await Promise.all([getDoc(adminRef), getDoc(pubRef)]);
-
-      const batch = writeBatch(db);
-      if (adminSnap.exists()) {
-        batch.update(adminRef, {
-          email: targetUser.email,
-          nombre: (targetUser.displayName || 'Admin').slice(0, 80),
-          permisos: draftPermisos,
-          addedBy: usuario.uid,
-        });
-      } else {
-        batch.set(adminRef, {
-          uid: targetUser.uid,
-          email: targetUser.email,
-          nombre: (targetUser.displayName || 'Admin').slice(0, 80),
-          permisos: draftPermisos,
-          addedBy: usuario.uid,
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      batch.update(userRef, {
-        rol: 'superadmin',
-        verificado: true,
-        kycEstado: 'aprobado',
-        updatedAt: serverTimestamp(),
-      });
-
-      if (pubSnap.exists()) {
-        batch.update(pubRef, {
-          verificado: true,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        batch.set(pubRef, {
-          uid: targetUser.uid,
-          displayName: (targetUser.displayName || 'Admin').slice(0, 80),
-          photoURL: (targetUser.photoURL || '').slice(0, 500),
-          verificado: false,
-          calificacionPromedio: 0,
-          totalResenas: 0,
-          ventasCompletadas: 0,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      await batch.commit();
-      setEditingAdminUid(null);
-      setAdminMsg(
-        `Permisos administrativos actualizados para ${targetUser.displayName || targetUser.email}.`
-      );
-    } catch (err) {
-      setAdminMsg(err instanceof Error ? err.message : 'Error guardando permisos de admin.');
-    } finally {
-      setTeamBusyUid(null);
-    }
-  };
-
-  const handleRevokeAdmin = async (targetUser: Usuario) => {
-    if (targetUser.email === SUPERADMIN_EMAIL) return;
-    if (targetUser.uid === usuario.uid && !isPrincipalAdmin) {
-      setAdminMsg('No puedes revocar tu propio acceso desde aquí.');
-      return;
-    }
-    setAdminMsg('');
-    setTeamBusyUid(targetUser.uid);
-    try {
-      const adminRef = doc(db, 'admins', targetUser.uid);
-      const adminSnap = await getDoc(adminRef);
-      const batch = writeBatch(db);
-      if (adminSnap.exists()) {
-        batch.delete(adminRef);
-      }
-      batch.update(doc(db, 'usuarios', targetUser.uid), {
-        rol: targetUser.verificado ? 'vendedor' : 'comprador',
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-      setEditingAdminUid(null);
-      setAdminMsg(`Acceso administrativo revocado a ${targetUser.displayName || targetUser.email}.`);
-    } catch (err) {
-      setAdminMsg(err instanceof Error ? err.message : 'Error revocando permisos de admin.');
-    } finally {
-      setTeamBusyUid(null);
-    }
-  };
-
   const handleToggleDirectSellerVerify = async (targetUser: Usuario) => {
     if (targetUser.email === SUPERADMIN_EMAIL || targetUser.rol === 'superadmin') return;
     setAdminMsg('');
@@ -1236,7 +1101,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'pagos' && canAccess('pagos') && (
+      {section === 'pagos' && canAccess() && (
         <div className="space-y-5">
           <div className="bg-[#111722] border border-[#F0B90B]/35 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -1251,7 +1116,7 @@ export function AdminDashboard({
                 acredita al Escrow (saldoRetenido) del vendedor y se habilita la entrega.
               </p>
             </div>
-            {canAccess('config') && (
+            {canAccess() && (
               <button
                 type="button"
                 onClick={() => setSection('config')}
@@ -1391,10 +1256,66 @@ export function AdminDashboard({
               })}
             </div>
           )}
+
+          {/* Buyer Wallet Recharges Monitor */}
+          <div className="bg-[#111722] border border-white/10 rounded-xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-emerald-400" />
+                Recargas de Billetera Compradores ({recargasList.length})
+              </h3>
+            </div>
+            {recargasList.length === 0 ? (
+              <p className="text-xs text-slate-400">Aún no hay recargas registradas.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 text-slate-400">
+                      <th className="py-2.5 px-3">ID</th>
+                      <th className="py-2.5 px-3">Usuario</th>
+                      <th className="py-2.5 px-3">Payment ID</th>
+                      <th className="py-2.5 px-3 text-right">Monto USD</th>
+                      <th className="py-2.5 px-3">Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {recargasList.slice(0, 15).map((rec) => (
+                      <tr key={rec.id} className="hover:bg-white/[0.02]">
+                        <td className="py-2.5 px-3 font-mono-tabular text-slate-400">
+                          #{rec.id.slice(-8)}
+                        </td>
+                        <td className="py-2.5 px-3 text-white">{rec.userNombre}</td>
+                        <td className="py-2.5 px-3 font-mono-tabular text-slate-300">
+                          {rec.paymentId || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono-tabular font-semibold text-emerald-400">
+                          ${safeNum(rec.montoUSD).toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-3 font-semibold">
+                          <span
+                            className={
+                              rec.estado === 'completado'
+                                ? 'text-emerald-400'
+                                : rec.estado === 'fallido' || rec.estado === 'expirado'
+                                ? 'text-rose-400'
+                                : 'text-[#F0B90B]'
+                            }
+                          >
+                            {rec.estado}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {section === 'retiros' && canAccess('retiros') && (
+      {section === 'retiros' && canAccess() && (
         <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -1566,7 +1487,7 @@ export function AdminDashboard({
             </div>
           </div>
 
-          {canAccess('config') && (
+          {canAccess() && (
             <div className="bg-[#111722] border border-white/10 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="text-sm font-semibold text-white">Catálogo Inicial de Juegos y Pagos</h2>
@@ -1640,7 +1561,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'juegos' && canAccess('juegos') && (
+      {section === 'juegos' && canAccess() && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form
             onSubmit={handleAddGame}
@@ -1761,7 +1682,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'kyc' && canAccess('kyc') && (
+      {section === 'kyc' && canAccess() && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {kycList.length === 0 && (
             <div className="col-span-2 bg-[#111722] border border-white/10 rounded-xl p-8 text-center text-xs text-slate-400">
@@ -1830,7 +1751,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'disputas' && canAccess('disputas') && (
+      {section === 'disputas' && canAccess() && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="relative flex-1">
@@ -1943,7 +1864,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'auditoria' && (canAccess('auditoria') || canAccess('config')) && (
+      {section === 'auditoria' && canAccess() && (
         <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -1952,7 +1873,7 @@ export function AdminDashboard({
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
                 Registro histórico protegido (solo lectura) de aprobaciones, liberaciones Escrow,
-                disputas, retiros, bonos de referidos y ofertas destacadas.
+                recargas de billetera, disputas, retiros, bonos de referidos y ofertas destacadas.
               </p>
             </div>
             {filteredAuditLogs.length > 0 && (
@@ -1985,6 +1906,7 @@ export function AdminDashboard({
               className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
             >
               <option value="todos">Todos los eventos ({auditLogs.length})</option>
+              <option value="RECARGA_COMPLETADA">RECARGA_COMPLETADA</option>
               <option value="PAGO_APROBADO">PAGO_APROBADO</option>
               <option value="LIBERACION_ESCROW">LIBERACION_ESCROW</option>
               <option value="DISPUTA_ABIERTA">DISPUTA_ABIERTA</option>
@@ -2044,7 +1966,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'equipo' && canAccess('equipo') && (
+      {section === 'equipo' && canAccess() && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-[#111722] border border-white/10 rounded-xl p-4">
@@ -2054,9 +1976,9 @@ export function AdminDashboard({
               </div>
             </div>
             <div className="bg-[#111722] border border-emerald-500/25 rounded-xl p-4">
-              <div className="text-xs text-slate-400">Administradores Activos</div>
-              <div className="text-2xl font-bold text-emerald-400 font-mono-tabular mt-1">
-                {usersList.filter((u) => u.rol === 'superadmin').length}
+              <div className="text-xs text-slate-400">SuperAdmin Único</div>
+              <div className="text-sm font-bold text-emerald-400 truncate mt-1.5">
+                {SUPERADMIN_EMAIL}
               </div>
             </div>
             <div className="bg-[#111722] border border-[#F0B90B]/25 rounded-xl p-4">
@@ -2071,11 +1993,11 @@ export function AdminDashboard({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-white">
-                  Gestión de Administradores, Permisos y Usuarios
+                  Directorio de Usuarios y Vendedores
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Asigna permisos granulares por módulo a tu equipo administrativo o verifica vendedores
-                  directamente.
+                  Control exclusivo bajo SuperAdmin único ({SUPERADMIN_EMAIL}). Consulta saldos y
+                  verifica vendedores directamente.
                 </p>
               </div>
             </div>
@@ -2095,7 +2017,7 @@ export function AdminDashboard({
                 {(
                   [
                     { id: 'todos', label: 'Todos' },
-                    { id: 'superadmin', label: 'Admins' },
+                    { id: 'superadmin', label: 'SuperAdmin' },
                     { id: 'vendedor', label: 'Vendedores' },
                     { id: 'comprador', label: 'Compradores' },
                   ] as const
@@ -2124,9 +2046,6 @@ export function AdminDashboard({
               ) : (
                 filteredUsers.map((u) => {
                   const isMaster = u.email === SUPERADMIN_EMAIL;
-                  const admRec = adminsMap.get(u.uid);
-                  const isAdm = isMaster || Boolean(admRec) || u.rol === 'superadmin';
-                  const isEditing = editingAdminUid === u.uid;
                   const isBusy = teamBusyUid === u.uid;
 
                   return (
@@ -2150,17 +2069,13 @@ export function AdminDashboard({
                               className={`text-xs font-semibold ${
                                 isMaster
                                   ? 'text-[#F0B90B]'
-                                  : isAdm
-                                  ? 'text-emerald-400'
                                   : u.verificado
                                   ? 'text-sky-400'
                                   : 'text-slate-400'
                               }`}
                             >
                               {isMaster
-                                ? 'Propietario Principal'
-                                : isAdm
-                                ? 'Administrador'
+                                ? 'SuperAdmin Único'
                                 : u.verificado
                                 ? 'Vendedor Verificado'
                                 : 'Comprador'}
@@ -2174,104 +2089,25 @@ export function AdminDashboard({
                             {safeNum(u.saldoRetenido).toFixed(2)} USD · Ventas:{' '}
                             {safeNum(u.ventasCompletadas)}
                           </div>
-                          {admRec && !isMaster && (
-                            <div className="text-[11px] text-emerald-300/90">
-                              Permisos:{' '}
-                              {admRec.permisos && admRec.permisos.length > 0
-                                ? admRec.permisos
-                                    .map(
-                                      (p) =>
-                                        ALL_ADMIN_PERMISSIONS.find((def) => def.id === p)?.label || p
-                                    )
-                                    .join(' · ')
-                                : 'Acceso completo'}
-                            </div>
-                          )}
                         </div>
 
                         {!isMaster && (
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            {!isAdm && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleToggleDirectSellerVerify(u)}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
-                                  u.verificado
-                                    ? 'border-rose-500/30 text-rose-300 hover:bg-rose-500/10'
-                                    : 'border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10'
-                                }`}
-                              >
-                                {u.verificado ? 'Quitar Verificado' : 'Verificar Vendedor'}
-                              </button>
-                            )}
-
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() =>
-                                isEditing ? setEditingAdminUid(null) : openPermEditor(u)
-                              }
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F0B90B] text-slate-950 text-xs font-bold hover:bg-[#f5c531] cursor-pointer disabled:opacity-50"
+                              onClick={() => handleToggleDirectSellerVerify(u)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
+                                u.verificado
+                                  ? 'border-rose-500/30 text-rose-300 hover:bg-rose-500/10'
+                                  : 'border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10'
+                              }`}
                             >
-                              <UserCog className="w-3.5 h-3.5" />
-                              {isAdm ? 'Editar Permisos' : 'Hacer Admin'}
+                              {u.verificado ? 'Quitar Verificado' : 'Verificar Vendedor'}
                             </button>
-
-                            {isAdm && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleRevokeAdmin(u)}
-                                className="px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-300 text-xs font-semibold hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
-                              >
-                                Revocar Admin
-                              </button>
-                            )}
                           </div>
                         )}
                       </div>
-
-                      {isEditing && !isMaster && (
-                        <div className="pt-3 border-t border-white/10 space-y-3">
-                          <div className="text-xs font-semibold text-white">
-                            Permisos habilitados para {u.displayName || u.email}:
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                            {ALL_ADMIN_PERMISSIONS.map((perm) => (
-                              <label
-                                key={perm.id}
-                                className="flex items-center gap-2 p-2.5 rounded-lg bg-[#111722] border border-white/10 text-xs text-slate-200 cursor-pointer hover:border-emerald-500/40"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={draftPermisos.includes(perm.id)}
-                                  onChange={() => toggleDraftPerm(perm.id)}
-                                  className="rounded border-white/20 bg-[#090D12]"
-                                />
-                                <span>{perm.label}</span>
-                              </label>
-                            ))}
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleSaveAdminPermissions(u)}
-                              className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 cursor-pointer disabled:opacity-50"
-                            >
-                              {isBusy ? 'Guardando...' : 'Guardar Permisos Admin'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingAdminUid(null)}
-                              className="px-4 py-2 rounded-lg bg-white/5 text-slate-300 text-xs hover:text-white cursor-pointer"
-                            >
-                              Cancelar
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   );
                 })
@@ -2281,7 +2117,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'config' && canAccess('config') && (
+      {section === 'config' && canAccess() && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 space-y-6">
             {/* Manual Payment Settings (configuracion/pagos) */}

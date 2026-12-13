@@ -45,7 +45,7 @@ export function Navbar({
       visible: Boolean(usuario),
     },
     { id: 'vendedor', label: 'Vender', visible: true },
-    { id: 'perfil', label: 'Referidos', visible: Boolean(usuario) },
+    { id: 'perfil', label: 'Billetera', visible: Boolean(usuario) },
     { id: 'como_funciona', label: 'Cómo funciona', visible: true },
     { id: 'admin', label: 'SuperAdmin', visible: canSeeAdmin },
   ];

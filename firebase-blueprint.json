@@ -345,7 +345,7 @@
       "description": "Immutable financial and security audit trail.",
       "type": "object",
       "properties": {
-        "tipo": { "type": "string", "enum": ["PAGO_APROBADO", "LIBERACION_ESCROW", "DISPUTA_ABIERTA", "DISPUTA_RESUELTA", "RETIRO_SOLICITADO", "RETIRO_PAGADO", "RETIRO_RECHAZADO", "BONO_REFERIDO", "OFERTA_DESTACADA"] },
+        "tipo": { "type": "string", "enum": ["PAGO_APROBADO", "LIBERACION_ESCROW", "DISPUTA_ABIERTA", "DISPUTA_RESUELTA", "RETIRO_SOLICITADO", "RETIRO_PAGADO", "RETIRO_RECHAZADO", "BONO_REFERIDO", "OFERTA_DESTACADA", "RECARGA_COMPLETADA"] },
         "referenciaId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "actorNombre": { "type": "string", "maxLength": 80 },
@@ -355,6 +355,28 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["tipo", "referenciaId", "actorUid", "actorNombre", "targetUid", "montoUSD", "detalle", "createdAt"]
+    },
+    "Recarga": {
+      "title": "Recarga",
+      "description": "Buyer wallet USDT BSC top-up via NOWPayments with automatic saldoDisponible credit.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userNombre": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "montoUSD": { "type": "number" },
+        "estado": { "type": "string", "enum": ["pendiente_pago", "completado", "fallido", "expirado"] },
+        "metodo": { "type": "string", "enum": ["NOWPAYMENTS_USDTBSC"] },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "payAddress": { "type": "string", "maxLength": 160 },
+        "payAmount": { "type": "number" },
+        "payCurrency": { "type": "string", "maxLength": 40 },
+        "nowpaymentsStatus": { "type": "string", "maxLength": 40 },
+        "fecha": { "type": "string", "format": "date-time" },
+        "completadoAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userNombre", "montoUSD", "estado", "metodo", "paymentId", "payAddress", "payAmount", "payCurrency", "nowpaymentsStatus", "fecha", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -425,6 +447,10 @@
     "/logs_auditoria/{logId}": {
       "schema": { "$ref": "#/entities/LogAuditoria" },
       "description": "Immutable financial and security audit trail."
+    },
+    "/recargas/{recargaId}": {
+      "schema": { "$ref": "#/entities/Recarga" },
+      "description": "Buyer wallet top-up orders via NOWPayments USDT BSC."
     }
   }
 }
