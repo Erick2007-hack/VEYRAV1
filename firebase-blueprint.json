@@ -255,11 +255,14 @@
     },
     "AdminRegistry": {
       "title": "AdminRegistry",
-      "description": "Admin role registry document keyed by UID.",
+      "description": "Admin role registry document keyed by UID with granular permission scopes.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "nombre": { "type": "string", "maxLength": 80 },
+        "permisos": { "type": "array" },
+        "addedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "createdAt"]

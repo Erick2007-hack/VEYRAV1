@@ -34,12 +34,18 @@ service cloud.firestore {
       return a is number && b is number && a >= (b - 0.02) && a <= (b + 0.02);
     }
 
-    function isSuperAdmin() {
+    function isPrincipalAdmin() {
       return isSignedIn()
         && request.auth.token.email_verified == true
-        && (
-          request.auth.token.email == 'ericsantiagoenriquezgamboa@gmail.com'
-          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && request.auth.token.email == 'ericsantiagoenriquezgamboa@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isPrincipalAdmin()
+        || (
+          isSignedIn()
+          && request.auth.token.email_verified == true
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
         );
     }
 
@@ -295,9 +301,12 @@ service cloud.firestore {
 
     function isValidAdminRegistry(data) {
       return data.keys().hasAll(['uid', 'email', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'nombre', 'permisos', 'addedBy', 'createdAt'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('nombre' in data) || (data.nombre is string && data.nombre.size() <= 80))
+        && (!('permisos' in data) || (data.permisos is list && data.permisos.size() <= 10))
+        && (!('addedBy' in data) || isValidId(data.addedBy))
         && data.createdAt is timestamp;
     }
 
@@ -343,12 +352,20 @@ service cloud.firestore {
     match /admins/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
       allow list: if isSuperAdmin();
-      allow create, update: if isValidId(uid)
+      allow create: if isValidId(uid)
         && isSuperAdmin()
         && isValidAdminRegistry(incoming())
         && incoming().uid == uid
         && incoming().createdAt == request.time;
-      allow delete: if isValidId(uid) && isSuperAdmin();
+      allow update: if isValidId(uid)
+        && isSuperAdmin()
+        && isValidAdminRegistry(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (existing().email != 'ericsantiagoenriquezgamboa@gmail.com' || isPrincipalAdmin());
+      allow delete: if isValidId(uid)
+        && isSuperAdmin()
+        && existing().email != 'ericsantiagoenriquezgamboa@gmail.com';
     }
 
     // 4. Usuarios (Blindaje estricto de saldos y roles)
@@ -385,8 +402,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: SuperAdmin (aprueba pagos -> acredita saldoRetenido, aprueba KYC, resuelve disputas)
-          isSuperAdmin()
+          // Tier 1: SuperAdmin (aprueba pagos -> acredita saldoRetenido, aprueba KYC, resuelve disputas, gestiona roles)
+          (isSuperAdmin() && (existing().email != 'ericsantiagoenriquezgamboa@gmail.com' || isPrincipalAdmin()))
           // Tier 2a: Edición de perfil propio (bloquea saldos, rol y verificado)
           || (
             isOwner(uid)
@@ -472,7 +489,7 @@ service cloud.firestore {
       allow list: if true;
 
       allow create: if isValidId(uid)
-        && isOwner(uid)
+        && (isOwner(uid) || isSuperAdmin())
         && isValidPerfilPublico(incoming())
         && incoming().uid == uid
         && incoming().verificado == false

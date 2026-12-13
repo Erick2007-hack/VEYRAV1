@@ -20,18 +20,21 @@ export function OfferCard({
   onBuy,
 }: OfferCardProps) {
   const { totalPagadoUSD } = calculateEscrowBreakdown(
-    oferta.precioBase,
-    oferta.monedaBase,
+    Number(oferta?.precioBase ?? 0),
+    oferta?.monedaBase === 'COP' ? 'COP' : 'USD',
     1,
     config
   );
-  const finalDisplayPrice = fromUSD(totalPagadoUSD, currency, config.tasaCOP);
-  const rating = sellerProfile?.calificacionPromedio ?? oferta.vendedorRating ?? 0;
-  const totalReviews = sellerProfile?.totalResenas ?? 0;
-  const verified = sellerProfile?.verificado ?? oferta.vendedorVerificado;
-  const sellerName = sellerProfile?.displayName ?? oferta.vendedorNombre;
+  const finalDisplayPrice = fromUSD(totalPagadoUSD, currency, config?.tasaCOP ?? 4200);
+  const rating = Number(sellerProfile?.calificacionPromedio ?? oferta?.vendedorRating ?? 0) || 0;
+  const totalReviews = Number(sellerProfile?.totalResenas ?? 0) || 0;
+  const totalSales = Number(sellerProfile?.ventasCompletadas ?? 0) || 0;
+  const verified = Boolean(sellerProfile?.verificado ?? oferta?.vendedorVerificado);
+  const sellerName = sellerProfile?.displayName || oferta?.vendedorNombre || 'Vendedor';
   const isOnline = sellerProfile?.online === true;
-  const isOwnOffer = currentUserId === oferta.vendedorId;
+  const isOwnOffer = currentUserId === oferta?.vendedorId;
+  const stockCount = Math.max(0, Number(oferta?.stock ?? 0) || 0);
+  const etaMinutes = Math.max(1, Number(oferta?.tiempoEntregaMin ?? 15) || 15);
 
   return (
     <article
@@ -88,6 +91,10 @@ export function OfferCard({
                 <Star className="w-3.5 h-3.5 fill-[#F0B90B]" />
                 {rating.toFixed(1)} ({totalReviews})
               </span>
+            ) : totalSales > 0 ? (
+              <span className="text-slate-400 font-mono-tabular shrink-0">
+                {totalSales} ventas
+              </span>
             ) : (
               <span className="text-slate-500 shrink-0">Nuevo</span>
             )}
@@ -95,14 +102,14 @@ export function OfferCard({
 
           <div className="inline-flex items-center gap-1 text-slate-400 shrink-0 font-mono-tabular">
             <Clock className="w-3.5 h-3.5 text-emerald-400" />
-            <span>{oferta.tiempoEntregaMin} min</span>
+            <span>{etaMinutes} min</span>
           </div>
         </div>
 
         <div className="flex items-end justify-between gap-3">
           <div>
             <div className="text-[11px] text-slate-500">
-              Stock: <span className="font-mono-tabular text-slate-300">{oferta.stock}</span>
+              Stock: <span className="font-mono-tabular text-slate-300">{stockCount}</span>
             </div>
             <div className="text-lg font-bold text-white font-mono-tabular">
               {formatMoney(finalDisplayPrice, currency)}
@@ -111,11 +118,11 @@ export function OfferCard({
 
           <button
             type="button"
-            disabled={oferta.stock <= 0 || isOwnOffer}
+            disabled={stockCount <= 0 || isOwnOffer}
             onClick={() => onBuy(oferta)}
             className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:bg-emerald-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {isOwnOffer ? 'Tu oferta' : oferta.stock > 0 ? 'Comprar' : 'Agotado'}
+            {isOwnOffer ? 'Tu oferta' : stockCount > 0 ? 'Comprar' : 'Agotado'}
           </button>
         </div>
       </div>

@@ -233,3 +233,32 @@ export interface Retiro {
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
+
+export type PermisoAdmin =
+  | 'pagos'
+  | 'retiros'
+  | 'kyc'
+  | 'disputas'
+  | 'juegos'
+  | 'config'
+  | 'equipo';
+
+export const ALL_ADMIN_PERMISSIONS: { id: PermisoAdmin; label: string }[] = [
+  { id: 'pagos', label: 'Aprobar / Rechazar Pagos' },
+  { id: 'retiros', label: 'Aprobar / Rechazar Retiros' },
+  { id: 'kyc', label: 'Aprobar Vendedores (KYC)' },
+  { id: 'disputas', label: 'Resolver Disputas y Órdenes' },
+  { id: 'juegos', label: 'Gestionar Juegos y Destacadas' },
+  { id: 'config', label: 'Editar Tarifas, Pasarela y Pagos' },
+  { id: 'equipo', label: 'Gestionar Admins y Usuarios' },
+];
+
+export interface AdminRegistry {
+  uid: string;
+  email: string;
+  nombre?: string;
+  permisos?: PermisoAdmin[];
+  addedBy?: string;
+  createdAt?: Timestamp;
+}
+

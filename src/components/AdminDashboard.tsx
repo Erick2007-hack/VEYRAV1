@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
@@ -20,20 +20,27 @@ import {
   CheckCircle2,
   Clock,
   DollarSign,
+  Download,
   ExternalLink,
   Gamepad2,
+  PauseCircle,
+  PlayCircle,
   QrCode,
   Scale,
+  Search,
   Settings,
   ShieldCheck,
   Sparkles,
   Upload,
+  UserCog,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db } from '../firebase';
+import { ALL_ADMIN_PERMISSIONS, SUPERADMIN_EMAIL } from '../types';
 import type {
+  AdminRegistry,
   ConfiguracionGeneral,
   ConfiguracionPagos,
   IngresoAdmin,
@@ -41,6 +48,7 @@ import type {
   Moneda,
   Oferta,
   Orden,
+  PermisoAdmin,
   Retiro,
   SolicitudKyc,
   Usuario,
@@ -52,6 +60,8 @@ import { playNotificationSound } from '../utils/sound';
 
 interface AdminDashboardProps {
   usuario: Usuario;
+  isPrincipalAdmin?: boolean;
+  adminRecord?: AdminRegistry | null;
   config: ConfiguracionGeneral;
   paymentConfig: ConfiguracionPagos;
   currency: Moneda;
@@ -60,10 +70,44 @@ interface AdminDashboardProps {
   onInspectOrder: (ordenId: string) => void;
 }
 
-type AdminSection = 'pagos' | 'retiros' | 'resumen' | 'juegos' | 'kyc' | 'disputas' | 'config';
+type AdminSection =
+  | 'pagos'
+  | 'retiros'
+  | 'resumen'
+  | 'juegos'
+  | 'kyc'
+  | 'disputas'
+  | 'equipo'
+  | 'config';
+
+function safeNum(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function downloadCsv(filename: string, rows: string[][]) {
+  const csv = rows
+    .map((row) =>
+      row
+        .map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`)
+        .join(',')
+    )
+    .join('\n');
+  const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
 
 export function AdminDashboard({
   usuario,
+  isPrincipalAdmin = false,
+  adminRecord = null,
   config,
   paymentConfig,
   currency,
@@ -71,43 +115,81 @@ export function AdminDashboard({
   ofertas,
   onInspectOrder,
 }: AdminDashboardProps) {
+  const canAccess = (perm: PermisoAdmin): boolean => {
+    if (isPrincipalAdmin || usuario.email === SUPERADMIN_EMAIL) return true;
+    const perms = adminRecord?.permisos;
+    if (!perms || perms.length === 0) return true;
+    return perms.includes(perm);
+  };
+
   const [section, setSection] = useState<AdminSection>('pagos');
   const [kycList, setKycList] = useState<SolicitudKyc[]>([]);
   const [allOrders, setAllOrders] = useState<Orden[]>([]);
   const [ingresos, setIngresos] = useState<IngresoAdmin[]>([]);
   const [retiros, setRetiros] = useState<Retiro[]>([]);
+  const [adminOffers, setAdminOffers] = useState<Oferta[]>(ofertas);
+  const [adminsList, setAdminsList] = useState<AdminRegistry[]>([]);
+  const [usersList, setUsersList] = useState<Usuario[]>([]);
   const [processingOrderId, setProcessingOrderId] = useState<string | null>(null);
 
+  // Filters
+  const [paymentSearch, setPaymentSearch] = useState('');
+  const [retiroSearch, setRetiroSearch] = useState('');
+  const [retiroFilter, setRetiroFilter] = useState<'todos' | 'pendientes' | 'completados' | 'rechazados'>('todos');
+  const [disputeSearch, setDisputeSearch] = useState('');
+  const [disputeFilter, setDisputeFilter] = useState<'activas' | 'disputas' | 'todas'>('activas');
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'todos' | 'superadmin' | 'vendedor' | 'comprador'>('todos');
+
+  // Team / permissions editor state
+  const [editingAdminUid, setEditingAdminUid] = useState<string | null>(null);
+  const [draftPermisos, setDraftPermisos] = useState<PermisoAdmin[]>(
+    ALL_ADMIN_PERMISSIONS.map((p) => p.id)
+  );
+  const [teamBusyUid, setTeamBusyUid] = useState<string | null>(null);
+
   // Config general form
-  const [tasaCOP, setTasaCOP] = useState(String(config.tasaCOP));
-  const [comisionCompradorPct, setComisionCompradorPct] = useState(String(config.comisionCompradorPct));
-  const [comisionVendedorPct, setComisionVendedorPct] = useState(String(config.comisionVendedorPct));
-  const [sandboxMode, setSandboxMode] = useState(config.sandboxMode);
+  const [tasaCOP, setTasaCOP] = useState(String(config?.tasaCOP ?? DEFAULT_CONFIG.tasaCOP));
+  const [comisionCompradorPct, setComisionCompradorPct] = useState(
+    String(config?.comisionCompradorPct ?? DEFAULT_CONFIG.comisionCompradorPct)
+  );
+  const [comisionVendedorPct, setComisionVendedorPct] = useState(
+    String(config?.comisionVendedorPct ?? DEFAULT_CONFIG.comisionVendedorPct)
+  );
+  const [sandboxMode, setSandboxMode] = useState(Boolean(config?.sandboxMode));
   const [nowpaymentsApiKey, setNowpaymentsApiKey] = useState(
-    config.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey
+    config?.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey
   );
   const [preferredNetwork, setPreferredNetwork] = useState(
-    config.preferredNetwork || DEFAULT_CONFIG.preferredNetwork
+    config?.preferredNetwork || DEFAULT_CONFIG.preferredNetwork
   );
   const [paymentMode, setPaymentMode] = useState<'automatic' | 'manual'>(
-    config.paymentMode || 'automatic'
+    config?.paymentMode || 'automatic'
   );
   const [autoWithdrawEnabled, setAutoWithdrawEnabled] = useState(
-    config.autoWithdrawEnabled ?? true
+    config?.autoWithdrawEnabled ?? true
   );
   const [maxAutoWithdrawUSD, setMaxAutoWithdrawUSD] = useState(
-    String(config.maxAutoWithdrawUSD ?? 50)
+    String(config?.maxAutoWithdrawUSD ?? 50)
   );
-  const [minWithdrawUSD, setMinWithdrawUSD] = useState(String(config.minWithdrawUSD ?? 5));
+  const [minWithdrawUSD, setMinWithdrawUSD] = useState(String(config?.minWithdrawUSD ?? 5));
 
   // Config pagos form
-  const [binancePayId, setBinancePayId] = useState(paymentConfig.binancePayId);
-  const [imagenQrUrl, setImagenQrUrl] = useState(paymentConfig.imagenQrUrl);
-  const [nequiNumero, setNequiNumero] = useState(paymentConfig.nequiNumero);
-  const [nequiTitular, setNequiTitular] = useState(paymentConfig.nequiTitular);
-  const [instruccionesPago, setInstruccionesPago] = useState(paymentConfig.instrucciones);
-  const [soporteWhatsapp, setSoporteWhatsapp] = useState(paymentConfig.soporteWhatsapp);
-  const [soporteTelegram, setSoporteTelegram] = useState(paymentConfig.soporteTelegram);
+  const [binancePayId, setBinancePayId] = useState(
+    paymentConfig?.binancePayId || DEFAULT_PAYMENT_CONFIG.binancePayId
+  );
+  const [imagenQrUrl, setImagenQrUrl] = useState(paymentConfig?.imagenQrUrl || '');
+  const [nequiNumero, setNequiNumero] = useState(paymentConfig?.nequiNumero || '');
+  const [nequiTitular, setNequiTitular] = useState(paymentConfig?.nequiTitular || '');
+  const [instruccionesPago, setInstruccionesPago] = useState(
+    paymentConfig?.instrucciones || DEFAULT_PAYMENT_CONFIG.instrucciones
+  );
+  const [soporteWhatsapp, setSoporteWhatsapp] = useState(
+    paymentConfig?.soporteWhatsapp || DEFAULT_PAYMENT_CONFIG.soporteWhatsapp
+  );
+  const [soporteTelegram, setSoporteTelegram] = useState(
+    paymentConfig?.soporteTelegram || DEFAULT_PAYMENT_CONFIG.soporteTelegram
+  );
   const [uploadingQr, setUploadingQr] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
 
@@ -123,39 +205,46 @@ export function AdminDashboard({
   const knownPendingIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    setTasaCOP(String(config.tasaCOP));
-    setComisionCompradorPct(String(config.comisionCompradorPct));
-    setComisionVendedorPct(String(config.comisionVendedorPct));
-    setSandboxMode(config.sandboxMode);
-    setNowpaymentsApiKey(config.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey);
-    setPreferredNetwork(config.preferredNetwork || DEFAULT_CONFIG.preferredNetwork);
-    setPaymentMode(config.paymentMode || 'automatic');
-    setAutoWithdrawEnabled(config.autoWithdrawEnabled ?? true);
-    setMaxAutoWithdrawUSD(String(config.maxAutoWithdrawUSD ?? 50));
-    setMinWithdrawUSD(String(config.minWithdrawUSD ?? 5));
+    setTasaCOP(String(config?.tasaCOP ?? DEFAULT_CONFIG.tasaCOP));
+    setComisionCompradorPct(
+      String(config?.comisionCompradorPct ?? DEFAULT_CONFIG.comisionCompradorPct)
+    );
+    setComisionVendedorPct(
+      String(config?.comisionVendedorPct ?? DEFAULT_CONFIG.comisionVendedorPct)
+    );
+    setSandboxMode(Boolean(config?.sandboxMode));
+    setNowpaymentsApiKey(config?.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey);
+    setPreferredNetwork(config?.preferredNetwork || DEFAULT_CONFIG.preferredNetwork);
+    setPaymentMode(config?.paymentMode || 'automatic');
+    setAutoWithdrawEnabled(config?.autoWithdrawEnabled ?? true);
+    setMaxAutoWithdrawUSD(String(config?.maxAutoWithdrawUSD ?? 50));
+    setMinWithdrawUSD(String(config?.minWithdrawUSD ?? 5));
   }, [config]);
 
   useEffect(() => {
-    setBinancePayId(paymentConfig.binancePayId);
-    setImagenQrUrl(paymentConfig.imagenQrUrl);
-    setNequiNumero(paymentConfig.nequiNumero);
-    setNequiTitular(paymentConfig.nequiTitular);
-    setInstruccionesPago(paymentConfig.instrucciones);
-    setSoporteWhatsapp(paymentConfig.soporteWhatsapp);
-    setSoporteTelegram(paymentConfig.soporteTelegram);
+    setBinancePayId(paymentConfig?.binancePayId || DEFAULT_PAYMENT_CONFIG.binancePayId);
+    setImagenQrUrl(paymentConfig?.imagenQrUrl || '');
+    setNequiNumero(paymentConfig?.nequiNumero || '');
+    setNequiTitular(paymentConfig?.nequiTitular || '');
+    setInstruccionesPago(paymentConfig?.instrucciones || DEFAULT_PAYMENT_CONFIG.instrucciones);
+    setSoporteWhatsapp(paymentConfig?.soporteWhatsapp || DEFAULT_PAYMENT_CONFIG.soporteWhatsapp);
+    setSoporteTelegram(paymentConfig?.soporteTelegram || DEFAULT_PAYMENT_CONFIG.soporteTelegram);
   }, [paymentConfig]);
 
   useEffect(() => {
     const unsubKyc = onSnapshot(
       query(collection(db, 'solicitudes_kyc'), orderBy('createdAt', 'desc'), limit(50)),
       (snap) => setKycList(snap.docs.map((d) => d.data() as SolicitudKyc)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'solicitudes_kyc')
+      (err) => console.error('Error cargando KYC:', err)
     );
 
     const unsubOrders = onSnapshot(
-      query(collection(db, 'ordenes'), orderBy('createdAt', 'desc'), limit(60)),
+      query(collection(db, 'ordenes'), orderBy('createdAt', 'desc'), limit(80)),
       (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Orden, 'id'>) }));
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Orden, 'id'>),
+        }));
         const pendingIds = list.filter((o) => o.estado === 'verificando_pago').map((o) => o.id);
 
         if (ordersInitializedRef.current) {
@@ -169,20 +258,42 @@ export function AdminDashboard({
         knownPendingIdsRef.current = new Set(pendingIds);
         setAllOrders(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'ordenes')
+      (err) => console.error('Error cargando órdenes admin:', err)
     );
 
     const unsubIngresos = onSnapshot(
-      query(collection(db, 'ingresos_admin'), orderBy('createdAt', 'desc'), limit(50)),
+      query(collection(db, 'ingresos_admin'), orderBy('createdAt', 'desc'), limit(60)),
       (snap) =>
-        setIngresos(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<IngresoAdmin, 'id'>) }))),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'ingresos_admin')
+        setIngresos(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<IngresoAdmin, 'id'>) }))
+        ),
+      (err) => console.error('Error cargando ingresos_admin:', err)
     );
 
     const unsubRetiros = onSnapshot(
-      query(collection(db, 'retiros'), orderBy('createdAt', 'desc'), limit(50)),
-      (snap) => setRetiros(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Retiro, 'id'>) }))),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'retiros')
+      query(collection(db, 'retiros'), orderBy('createdAt', 'desc'), limit(60)),
+      (snap) =>
+        setRetiros(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Retiro, 'id'>) }))),
+      (err) => console.error('Error cargando retiros admin:', err)
+    );
+
+    const unsubOffers = onSnapshot(
+      query(collection(db, 'ofertas'), orderBy('createdAt', 'desc'), limit(40)),
+      (snap) =>
+        setAdminOffers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Oferta, 'id'>) }))),
+      (err) => console.error('Error cargando ofertas admin:', err)
+    );
+
+    const unsubAdmins = onSnapshot(
+      query(collection(db, 'admins'), limit(50)),
+      (snap) => setAdminsList(snap.docs.map((d) => d.data() as AdminRegistry)),
+      (err) => console.error('Error cargando admins:', err)
+    );
+
+    const unsubUsers = onSnapshot(
+      query(collection(db, 'usuarios'), orderBy('createdAt', 'desc'), limit(80)),
+      (snap) => setUsersList(snap.docs.map((d) => d.data() as Usuario)),
+      (err) => console.error('Error cargando usuarios:', err)
     );
 
     return () => {
@@ -190,22 +301,153 @@ export function AdminDashboard({
       unsubOrders();
       unsubIngresos();
       unsubRetiros();
+      unsubOffers();
+      unsubAdmins();
+      unsubUsers();
     };
   }, []);
 
-  const totalRevenueUSD = ingresos.reduce((acc, item) => acc + item.totalGananciaUSD, 0);
+  const totalRevenueUSD = ingresos.reduce(
+    (acc, item) => acc + safeNum(item?.totalGananciaUSD, 0),
+    0
+  );
   const pendingPayments = allOrders.filter((o) => o.estado === 'verificando_pago');
   const disputes = allOrders.filter((o) => o.estado === 'en_disputa');
-  const activeDisputesOrOrders = allOrders.filter(
-    (o) =>
-      o.estado === 'en_disputa' ||
-      o.estado === 'pagado_retenido' ||
-      o.estado === 'entregado_por_vendedor'
-  );
   const pendingKyc = kycList.filter((k) => k.estado === 'pendiente');
   const pendingRetiros = retiros.filter(
     (r) => r.estado === 'pendiente' || r.estado === 'pendiente_revision'
   );
+
+  const visibleTabs = useMemo(() => {
+    const defs = [
+      {
+        id: 'pagos' as const,
+        label: `Pagos (${pendingPayments.length})`,
+        icon: Clock,
+        allowed: canAccess('pagos'),
+      },
+      {
+        id: 'retiros' as const,
+        label: `Retiros (${pendingRetiros.length})`,
+        icon: ArrowUpRight,
+        allowed: canAccess('retiros'),
+      },
+      {
+        id: 'resumen' as const,
+        label: 'Ingresos',
+        icon: DollarSign,
+        allowed: isPrincipalAdmin || canAccess('config') || canAccess('pagos'),
+      },
+      {
+        id: 'juegos' as const,
+        label: `Juegos (${juegos.length})`,
+        icon: Gamepad2,
+        allowed: canAccess('juegos'),
+      },
+      {
+        id: 'kyc' as const,
+        label: `KYC (${pendingKyc.length})`,
+        icon: Users,
+        allowed: canAccess('kyc'),
+      },
+      {
+        id: 'disputas' as const,
+        label: `Disputas (${disputes.length})`,
+        icon: Scale,
+        allowed: canAccess('disputas'),
+      },
+      {
+        id: 'equipo' as const,
+        label: `Equipo (${adminsList.length + 1})`,
+        icon: UserCog,
+        allowed: canAccess('equipo'),
+      },
+      {
+        id: 'config' as const,
+        label: 'Configuración',
+        icon: Settings,
+        allowed: canAccess('config'),
+      },
+    ];
+    return defs.filter((t) => t.allowed);
+  }, [
+    pendingPayments.length,
+    pendingRetiros.length,
+    juegos.length,
+    pendingKyc.length,
+    disputes.length,
+    adminsList.length,
+    isPrincipalAdmin,
+    adminRecord,
+    usuario.email,
+  ]);
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === section)) {
+      setSection(visibleTabs[0].id);
+    }
+  }, [visibleTabs, section]);
+
+  const filteredPendingPayments = useMemo(() => {
+    const q = paymentSearch.trim().toLowerCase();
+    if (!q) return pendingPayments;
+    return pendingPayments.filter((o) =>
+      `${o.id} ${o.compradorNombre || ''} ${o.vendedorNombre || ''} ${o.referenciaPago || ''} ${o.ofertaTitulo || ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [pendingPayments, paymentSearch]);
+
+  const filteredRetiros = useMemo(() => {
+    const q = retiroSearch.trim().toLowerCase();
+    return retiros.filter((r) => {
+      const isPend = r.estado === 'pendiente' || r.estado === 'pendiente_revision';
+      const isDone = r.estado === 'completado' || r.estado === 'aprobado';
+      if (retiroFilter === 'pendientes' && !isPend) return false;
+      if (retiroFilter === 'completados' && !isDone) return false;
+      if (retiroFilter === 'rechazados' && r.estado !== 'rechazado') return false;
+      if (!q) return true;
+      return `${r.id} ${r.vendedorNombre || ''} ${r.cuentaDestino || ''} ${r.metodo || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [retiros, retiroSearch, retiroFilter]);
+
+  const filteredDisputeOrders = useMemo(() => {
+    const q = disputeSearch.trim().toLowerCase();
+    return allOrders.filter((o) => {
+      if (disputeFilter === 'disputas' && o.estado !== 'en_disputa') return false;
+      if (
+        disputeFilter === 'activas' &&
+        o.estado !== 'en_disputa' &&
+        o.estado !== 'pagado_retenido' &&
+        o.estado !== 'entregado_por_vendedor'
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return `${o.id} ${o.ofertaTitulo || ''} ${o.compradorNombre || ''} ${o.vendedorNombre || ''} ${o.motivoDisputa || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [allOrders, disputeSearch, disputeFilter]);
+
+  const adminsMap = useMemo(() => {
+    const m = new Map<string, AdminRegistry>();
+    for (const a of adminsList) {
+      if (a?.uid) m.set(a.uid, a);
+    }
+    return m;
+  }, [adminsList]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return usersList.filter((u) => {
+      if (userRoleFilter !== 'todos' && u.rol !== userRoleFilter) return false;
+      if (!q) return true;
+      return `${u.displayName || ''} ${u.email || ''} ${u.uid || ''}`.toLowerCase().includes(q);
+    });
+  }, [usersList, userSearch, userRoleFilter]);
 
   const handleSeedBaseGames = async () => {
     setAdminMsg('');
@@ -274,9 +516,9 @@ export function AdminDashboard({
     setAdminMsg('');
     try {
       await setDoc(doc(db, 'configuracion', 'general'), {
-        tasaCOP: Number(tasaCOP),
-        comisionCompradorPct: Number(comisionCompradorPct),
-        comisionVendedorPct: Number(comisionVendedorPct),
+        tasaCOP: Number(tasaCOP) || 4200,
+        comisionCompradorPct: Number(comisionCompradorPct) || 0,
+        comisionVendedorPct: Number(comisionVendedorPct) || 0,
         sandboxMode,
         nowpaymentsApiKey: nowpaymentsApiKey.trim() || DEFAULT_CONFIG.nowpaymentsApiKey,
         preferredNetwork: preferredNetwork.trim().toLowerCase() || 'usdtbsc',
@@ -352,19 +594,20 @@ export function AdminDashboard({
         if (!sellerSnap.exists()) throw new Error('Perfil del vendedor no encontrado.');
 
         const currentRetenido = Number(sellerSnap.data().saldoRetenido || 0);
+        const neto = safeNum(orden.montoNetoVendedorUSD, 0);
         tx.update(ordRef, {
           estado: 'pagado_retenido',
           resolucionAdmin: 'Comprobante verificado. Saldo retenido en custodia Escrow.',
           updatedAt: serverTimestamp(),
         });
         tx.update(sellerRef, {
-          saldoRetenido: Number((currentRetenido + orden.montoNetoVendedorUSD).toFixed(4)),
+          saldoRetenido: Number((currentRetenido + neto).toFixed(4)),
           lastOrderId: orden.id,
           updatedAt: serverTimestamp(),
         });
       });
       setAdminMsg(
-        `Pago de orden #${orden.id.slice(-8)} aprobado. ${orden.montoNetoVendedorUSD.toFixed(2)} USDT acreditados al Escrow del vendedor.`
+        `Pago de orden #${orden.id.slice(-8)} aprobado. ${safeNum(orden.montoNetoVendedorUSD).toFixed(2)} USDT acreditados al Escrow del vendedor.`
       );
     } catch (err) {
       setAdminMsg(err instanceof Error ? err.message : 'Error aprobando pago.');
@@ -395,7 +638,7 @@ export function AdminDashboard({
 
         if (ofertaSnap.exists()) {
           tx.update(ofertaRef, {
-            stock: Number(ofertaSnap.data().stock || 0) + orden.cantidad,
+            stock: Number(ofertaSnap.data().stock || 0) + safeNum(orden.cantidad, 1),
             updatedAt: serverTimestamp(),
           });
         }
@@ -445,10 +688,26 @@ export function AdminDashboard({
   };
 
   const handleToggleFeatured = async (oferta: Oferta) => {
-    await updateDoc(doc(db, 'ofertas', oferta.id), {
-      destacada: !oferta.destacada,
-      updatedAt: serverTimestamp(),
-    });
+    try {
+      await updateDoc(doc(db, 'ofertas', oferta.id), {
+        destacada: !oferta.destacada,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      setAdminMsg(err instanceof Error ? err.message : 'Error actualizando oferta.');
+    }
+  };
+
+  const handleToggleOfferActive = async (oferta: Oferta) => {
+    try {
+      await updateDoc(doc(db, 'ofertas', oferta.id), {
+        activa: !oferta.activa,
+        updatedAt: serverTimestamp(),
+      });
+      setAdminMsg(`Oferta "${oferta.titulo}" ${!oferta.activa ? 'activada' : 'pausada'}.`);
+    } catch (err) {
+      setAdminMsg(err instanceof Error ? err.message : 'Error cambiando estado de oferta.');
+    }
   };
 
   const handleKycDecision = async (req: SolicitudKyc, approved: boolean) => {
@@ -494,9 +753,13 @@ export function AdminDashboard({
         if (!sellerSnap.exists()) throw new Error('Vendedor no encontrado.');
 
         const sellerData = sellerSnap.data();
+        const neto = safeNum(orden.montoNetoVendedorUSD, 0);
+        const feeBuyer = safeNum(orden.comisionCompradorUSD, 0);
+        const feeSeller = safeNum(orden.comisionVendedorUSD, 0);
+
         const nextRetenido = Math.max(
           0,
-          Number((Number(sellerData.saldoRetenido || 0) - orden.montoNetoVendedorUSD).toFixed(4))
+          Number((Number(sellerData.saldoRetenido || 0) - neto).toFixed(4))
         );
 
         if (decision === 'release_seller') {
@@ -507,9 +770,7 @@ export function AdminDashboard({
           });
           tx.update(sellerRef, {
             saldoRetenido: nextRetenido,
-            saldoDisponible: Number(
-              (Number(sellerData.saldoDisponible || 0) + orden.montoNetoVendedorUSD).toFixed(4)
-            ),
+            saldoDisponible: Number((Number(sellerData.saldoDisponible || 0) + neto).toFixed(4)),
             ventasCompletadas: Number(sellerData.ventasCompletadas || 0) + 1,
             updatedAt: serverTimestamp(),
           });
@@ -523,11 +784,9 @@ export function AdminDashboard({
             ordenId: orden.id,
             vendedorId: orden.vendedorId,
             compradorId: orden.compradorId,
-            comisionCompradorUSD: orden.comisionCompradorUSD,
-            comisionVendedorUSD: orden.comisionVendedorUSD,
-            totalGananciaUSD: Number(
-              (orden.comisionCompradorUSD + orden.comisionVendedorUSD).toFixed(4)
-            ),
+            comisionCompradorUSD: feeBuyer,
+            comisionVendedorUSD: feeSeller,
+            totalGananciaUSD: Number((feeBuyer + feeSeller).toFixed(4)),
             createdAt: serverTimestamp(),
           });
         } else {
@@ -574,7 +833,7 @@ export function AdminDashboard({
         if (!approved && sellerSnap.exists()) {
           tx.update(sellerRef, {
             saldoDisponible: Number(
-              (Number(sellerSnap.data().saldoDisponible || 0) + retiro.montoUSD).toFixed(4)
+              (Number(sellerSnap.data().saldoDisponible || 0) + safeNum(retiro.montoUSD, 0)).toFixed(4)
             ),
             updatedAt: serverTimestamp(),
           });
@@ -588,29 +847,188 @@ export function AdminDashboard({
     }
   };
 
+  // Team & Permissions Handlers
+  const openPermEditor = (targetUser: Usuario) => {
+    const existingAdmin = adminsMap.get(targetUser.uid);
+    setEditingAdminUid(targetUser.uid);
+    if (existingAdmin?.permisos && existingAdmin.permisos.length > 0) {
+      setDraftPermisos(existingAdmin.permisos);
+    } else {
+      setDraftPermisos(ALL_ADMIN_PERMISSIONS.map((p) => p.id));
+    }
+  };
+
+  const toggleDraftPerm = (perm: PermisoAdmin) => {
+    setDraftPermisos((prev) =>
+      prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
+    );
+  };
+
+  const handleSaveAdminPermissions = async (targetUser: Usuario) => {
+    if (targetUser.email === SUPERADMIN_EMAIL) return;
+    if (draftPermisos.length === 0) {
+      setAdminMsg('Selecciona al menos un permiso para el administrador.');
+      return;
+    }
+    setAdminMsg('');
+    setTeamBusyUid(targetUser.uid);
+    try {
+      const adminRef = doc(db, 'admins', targetUser.uid);
+      const userRef = doc(db, 'usuarios', targetUser.uid);
+      const pubRef = doc(db, 'perfiles_publicos', targetUser.uid);
+      const [adminSnap, pubSnap] = await Promise.all([getDoc(adminRef), getDoc(pubRef)]);
+
+      const batch = writeBatch(db);
+      if (adminSnap.exists()) {
+        batch.update(adminRef, {
+          email: targetUser.email,
+          nombre: (targetUser.displayName || 'Admin').slice(0, 80),
+          permisos: draftPermisos,
+          addedBy: usuario.uid,
+        });
+      } else {
+        batch.set(adminRef, {
+          uid: targetUser.uid,
+          email: targetUser.email,
+          nombre: (targetUser.displayName || 'Admin').slice(0, 80),
+          permisos: draftPermisos,
+          addedBy: usuario.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      batch.update(userRef, {
+        rol: 'superadmin',
+        verificado: true,
+        kycEstado: 'aprobado',
+        updatedAt: serverTimestamp(),
+      });
+
+      if (pubSnap.exists()) {
+        batch.update(pubRef, {
+          verificado: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(pubRef, {
+          uid: targetUser.uid,
+          displayName: (targetUser.displayName || 'Admin').slice(0, 80),
+          photoURL: (targetUser.photoURL || '').slice(0, 500),
+          verificado: false,
+          calificacionPromedio: 0,
+          totalResenas: 0,
+          ventasCompletadas: 0,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      setEditingAdminUid(null);
+      setAdminMsg(
+        `Permisos administrativos actualizados para ${targetUser.displayName || targetUser.email}.`
+      );
+    } catch (err) {
+      setAdminMsg(err instanceof Error ? err.message : 'Error guardando permisos de admin.');
+    } finally {
+      setTeamBusyUid(null);
+    }
+  };
+
+  const handleRevokeAdmin = async (targetUser: Usuario) => {
+    if (targetUser.email === SUPERADMIN_EMAIL) return;
+    if (targetUser.uid === usuario.uid && !isPrincipalAdmin) {
+      setAdminMsg('No puedes revocar tu propio acceso desde aquí.');
+      return;
+    }
+    setAdminMsg('');
+    setTeamBusyUid(targetUser.uid);
+    try {
+      const adminRef = doc(db, 'admins', targetUser.uid);
+      const adminSnap = await getDoc(adminRef);
+      const batch = writeBatch(db);
+      if (adminSnap.exists()) {
+        batch.delete(adminRef);
+      }
+      batch.update(doc(db, 'usuarios', targetUser.uid), {
+        rol: targetUser.verificado ? 'vendedor' : 'comprador',
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      setEditingAdminUid(null);
+      setAdminMsg(`Acceso administrativo revocado a ${targetUser.displayName || targetUser.email}.`);
+    } catch (err) {
+      setAdminMsg(err instanceof Error ? err.message : 'Error revocando permisos de admin.');
+    } finally {
+      setTeamBusyUid(null);
+    }
+  };
+
+  const handleToggleDirectSellerVerify = async (targetUser: Usuario) => {
+    if (targetUser.email === SUPERADMIN_EMAIL || targetUser.rol === 'superadmin') return;
+    setAdminMsg('');
+    setTeamBusyUid(targetUser.uid);
+    const nextVerified = !targetUser.verificado;
+    try {
+      const userRef = doc(db, 'usuarios', targetUser.uid);
+      const pubRef = doc(db, 'perfiles_publicos', targetUser.uid);
+      const pubSnap = await getDoc(pubRef);
+      const batch = writeBatch(db);
+
+      batch.update(userRef, {
+        rol: nextVerified ? 'vendedor' : 'comprador',
+        verificado: nextVerified,
+        kycEstado: nextVerified ? 'aprobado' : 'ninguno',
+        updatedAt: serverTimestamp(),
+      });
+
+      if (pubSnap.exists()) {
+        batch.update(pubRef, {
+          verificado: nextVerified,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      setAdminMsg(
+        `${targetUser.displayName || targetUser.email} ${
+          nextVerified ? 'verificado como Vendedor' : 'devuelto a rol Comprador'
+        }.`
+      );
+    } catch (err) {
+      setAdminMsg(err instanceof Error ? err.message : 'Error actualizando verificación.');
+    } finally {
+      setTeamBusyUid(null);
+    }
+  };
+
+  const handleExportIngresosCsv = () => {
+    const rows: string[][] = [
+      ['Orden ID', 'Vendedor ID', 'Comprador ID', 'Fee Comprador (USD)', 'Fee Vendedor (USD)', 'Ganancia Neta (USD)'],
+      ...ingresos.map((ing) => [
+        ing.ordenId,
+        ing.vendedorId,
+        ing.compradorId,
+        safeNum(ing.comisionCompradorUSD).toFixed(4),
+        safeNum(ing.comisionVendedorUSD).toFixed(4),
+        safeNum(ing.totalGananciaUSD).toFixed(4),
+      ]),
+    ];
+    downloadCsv(`veyra_ingresos_${new Date().toISOString().slice(0, 10)}.csv`, rows);
+  };
+
   return (
     <section className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-white">Panel Global SuperAdmin</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Control maestro: {usuario.email} · Tasa actual: 1 USD = {config.tasaCOP} COP · Modo:{' '}
+            Control maestro: {usuario.email} · Tasa actual: 1 USD = {safeNum(config?.tasaCOP, 4200)} COP · Modo:{' '}
             {paymentMode === 'automatic' ? 'NOWPayments Automático' : 'Manual'}
           </p>
         </div>
 
         <div className="flex flex-wrap gap-1 p-1 bg-[#111722] border border-white/10 rounded-lg">
-          {(
-            [
-              { id: 'pagos', label: `Pagos (${pendingPayments.length})`, icon: Clock },
-              { id: 'retiros', label: `Solicitudes de Retiro (${pendingRetiros.length})`, icon: ArrowUpRight },
-              { id: 'resumen', label: 'Ingresos', icon: DollarSign },
-              { id: 'juegos', label: `Juegos (${juegos.length})`, icon: Gamepad2 },
-              { id: 'kyc', label: `KYC (${pendingKyc.length})`, icon: Users },
-              { id: 'disputas', label: `Disputas (${disputes.length})`, icon: Scale },
-              { id: 'config', label: 'Configuración', icon: Settings },
-            ] as const
-          ).map((t) => {
+          {visibleTabs.map((t) => {
             const Icon = t.icon;
             const highlightPending =
               ((t.id === 'pagos' && pendingPayments.length > 0) ||
@@ -638,12 +1056,20 @@ export function AdminDashboard({
       </div>
 
       {adminMsg && (
-        <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
-          {adminMsg}
+        <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center justify-between gap-3">
+          <span>{adminMsg}</span>
+          <button
+            type="button"
+            onClick={() => setAdminMsg('')}
+            aria-label="Cerrar aviso"
+            className="text-emerald-200 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      {section === 'pagos' && (
+      {section === 'pagos' && canAccess('pagos') && (
         <div className="space-y-5">
           <div className="bg-[#111722] border border-[#F0B90B]/35 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -658,28 +1084,50 @@ export function AdminDashboard({
                 acredita al Escrow (saldoRetenido) del vendedor y se habilita la entrega.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setSection('config')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/5 border border-white/10 text-xs font-medium text-white hover:border-[#F0B90B]/40 shrink-0 cursor-pointer"
-            >
-              <QrCode className="w-4 h-4 text-[#F0B90B]" />
-              Editar Binance Pay ID / QR
-            </button>
+            {canAccess('config') && (
+              <button
+                type="button"
+                onClick={() => setSection('config')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/5 border border-white/10 text-xs font-medium text-white hover:border-[#F0B90B]/40 shrink-0 cursor-pointer"
+              >
+                <QrCode className="w-4 h-4 text-[#F0B90B]" />
+                Editar Binance Pay ID / QR
+              </button>
+            )}
           </div>
 
-          {pendingPayments.length === 0 ? (
+          {pendingPayments.length > 0 && (
+            <div className="relative max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={paymentSearch}
+                onChange={(e) => setPaymentSearch(e.target.value)}
+                placeholder="Buscar por ID de orden, referencia, comprador o vendedor..."
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+          )}
+
+          {filteredPendingPayments.length === 0 ? (
             <div className="bg-[#111722] border border-white/10 rounded-xl p-10 text-center space-y-2">
               <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
-              <div className="text-sm font-semibold text-white">No hay pagos pendientes por verificar</div>
+              <div className="text-sm font-semibold text-white">
+                {pendingPayments.length === 0
+                  ? 'No hay pagos pendientes por verificar'
+                  : 'Ningún pago coincide con la búsqueda'}
+              </div>
               <p className="text-xs text-slate-400">
                 Cuando un comprador envíe un comprobante, aparecerá aquí con alerta sonora automática.
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              {pendingPayments.map((ord) => {
+              {filteredPendingPayments.map((ord) => {
                 const isBusy = processingOrderId === ord.id;
+                const totalPay = safeNum(ord.totalPagadoUSD, 0);
+                const netSeller = safeNum(ord.montoNetoVendedorUSD, 0);
+                const rateSnap = safeNum(ord.tasaCOPSnapshot, 4200) || 4200;
                 return (
                   <div
                     key={ord.id}
@@ -702,10 +1150,10 @@ export function AdminDashboard({
                       </div>
                       <div className="text-right shrink-0">
                         <div className="text-base font-bold text-white font-mono-tabular">
-                          {ord.totalPagadoUSD.toFixed(2)} USDT
+                          {totalPay.toFixed(2)} USDT
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono-tabular">
-                          {formatMoney(fromUSD(ord.totalPagadoUSD, 'COP', ord.tasaCOPSnapshot), 'COP')}
+                          {formatMoney(fromUSD(totalPay, 'COP', rateSnap), 'COP')}
                         </div>
                       </div>
                     </div>
@@ -714,13 +1162,13 @@ export function AdminDashboard({
                       <div>
                         <div className="text-[11px] text-slate-400">ID Transacción Reportado</div>
                         <div className="font-mono-tabular font-bold text-white break-all mt-0.5">
-                          {ord.referenciaPago}
+                          {ord.referenciaPago || 'Sin referencia'}
                         </div>
                       </div>
                       <div>
                         <div className="text-[11px] text-slate-400">Neto a retener (Vendedor)</div>
                         <div className="font-mono-tabular font-semibold text-emerald-400 mt-0.5">
-                          {ord.montoNetoVendedorUSD.toFixed(2)} USDT
+                          {netSeller.toFixed(2)} USDT
                         </div>
                       </div>
                     </div>
@@ -779,9 +1227,9 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'retiros' && (
+      {section === 'retiros' && canAccess('retiros') && (
         <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-bold text-white">
                 Solicitudes de Retiro ({retiros.length})
@@ -796,14 +1244,52 @@ export function AdminDashboard({
             </span>
           </div>
 
-          {retiros.length === 0 ? (
+          <div className="flex flex-col sm:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={retiroSearch}
+                onChange={(e) => setRetiroSearch(e.target.value)}
+                placeholder="Buscar vendedor, billetera o método..."
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-[#090D12] border border-white/10 rounded-lg self-start">
+              {(
+                [
+                  { id: 'todos', label: 'Todos' },
+                  { id: 'pendientes', label: 'Pendientes' },
+                  { id: 'completados', label: 'Aprobados' },
+                  { id: 'rechazados', label: 'Rechazados' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setRetiroFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer ${
+                    retiroFilter === tab.id
+                      ? 'bg-emerald-500 text-slate-950 font-semibold'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredRetiros.length === 0 ? (
             <p className="text-xs text-slate-400 py-6 text-center">
-              No hay solicitudes de retiro registradas.
+              No hay solicitudes de retiro registradas para este filtro.
             </p>
           ) : (
             <div className="space-y-3">
-              {retiros.map((r) => {
+              {filteredRetiros.map((r) => {
                 const isPending = r.estado === 'pendiente' || r.estado === 'pendiente_revision';
+                const monto = safeNum(r.montoUSD, 0);
+                const rateSnap = safeNum(r.tasaCOPSnapshot, 4200) || 4200;
                 return (
                   <div
                     key={r.id}
@@ -811,12 +1297,12 @@ export function AdminDashboard({
                   >
                     <div className="text-xs space-y-1 min-w-0">
                       <div className="font-semibold text-white">
-                        {r.vendedorNombre} ·{' '}
+                        {r.vendedorNombre || 'Vendedor'} ·{' '}
                         <span className="font-mono-tabular text-[#F0B90B]">
-                          {r.montoUSD.toFixed(2)} USDT
+                          {monto.toFixed(2)} USDT
                         </span>{' '}
                         <span className="text-slate-400 font-normal">
-                          (≈ {formatMoney(fromUSD(r.montoUSD, 'COP', r.tasaCOPSnapshot), 'COP')})
+                          (≈ {formatMoney(fromUSD(monto, 'COP', rateSnap), 'COP')})
                         </span>
                       </div>
                       <div className="text-slate-300 font-mono-tabular break-all">
@@ -890,7 +1376,7 @@ export function AdminDashboard({
                 {totalRevenueUSD.toFixed(2)} USDT
               </div>
               <div className="text-xs text-slate-400 font-mono-tabular">
-                {formatMoney(fromUSD(totalRevenueUSD, currency, config.tasaCOP), currency)}
+                {formatMoney(fromUSD(totalRevenueUSD, currency, config?.tasaCOP ?? 4200), currency)}
               </div>
             </div>
             <div className="bg-[#111722] border border-white/10 rounded-xl p-5">
@@ -913,26 +1399,40 @@ export function AdminDashboard({
             </div>
           </div>
 
-          <div className="bg-[#111722] border border-white/10 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-sm font-semibold text-white">Catálogo Inicial de Juegos y Pagos</h2>
-              <p className="text-xs text-slate-400">
-                Sincroniza Roblox, Free Fire, Valorant, Fortnite, EA Sports FC, World of Warcraft y
-                configuración de pagos en Firestore.
-              </p>
+          {canAccess('config') && (
+            <div className="bg-[#111722] border border-white/10 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Catálogo Inicial de Juegos y Pagos</h2>
+                <p className="text-xs text-slate-400">
+                  Sincroniza Roblox, Free Fire, Valorant, Fortnite, EA Sports FC, World of Warcraft y
+                  configuración de pagos en Firestore.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSeedBaseGames}
+                className="px-4 py-2 rounded-lg bg-[#F0B90B] text-slate-950 font-bold text-xs hover:bg-[#f5c531] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Inicializar / Sincronizar Juegos Base
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={handleSeedBaseGames}
-              className="px-4 py-2 rounded-lg bg-[#F0B90B] text-slate-950 font-bold text-xs hover:bg-[#f5c531] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Inicializar / Sincronizar Juegos Base
-            </button>
-          </div>
+          )}
 
           <div className="bg-[#111722] border border-white/10 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-white/10 text-sm font-semibold text-white">
-              Libro Mayor de Comisiones (ingresos_admin)
+            <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-sm font-semibold text-white">
+                Libro Mayor de Comisiones (ingresos_admin)
+              </span>
+              {ingresos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportIngresosCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-slate-200 hover:border-emerald-500/40 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  Exportar CSV
+                </button>
+              )}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -956,13 +1456,13 @@ export function AdminDashboard({
                     <tr key={ing.id}>
                       <td className="py-3 px-4 text-slate-200">{ing.ordenId}</td>
                       <td className="py-3 px-4 text-right text-slate-300">
-                        {ing.comisionCompradorUSD.toFixed(2)} USD
+                        {safeNum(ing.comisionCompradorUSD).toFixed(2)} USD
                       </td>
                       <td className="py-3 px-4 text-right text-slate-300">
-                        {ing.comisionVendedorUSD.toFixed(2)} USD
+                        {safeNum(ing.comisionVendedorUSD).toFixed(2)} USD
                       </td>
                       <td className="py-3 px-4 text-right text-emerald-400 font-bold">
-                        +{ing.totalGananciaUSD.toFixed(2)} USD
+                        +{safeNum(ing.totalGananciaUSD).toFixed(2)} USD
                       </td>
                     </tr>
                   ))}
@@ -973,7 +1473,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'juegos' && (
+      {section === 'juegos' && canAccess('juegos') && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form
             onSubmit={handleAddGame}
@@ -1019,7 +1519,9 @@ export function AdminDashboard({
                 <div key={j.id} className="flex items-center justify-between py-2 border-b border-white/5 text-xs">
                   <div>
                     <div className="font-semibold text-white">{j.nombre}</div>
-                    <div className="text-slate-400">{j.categorias.join(' · ')}</div>
+                    <div className="text-slate-400">
+                      {(Array.isArray(j.categorias) ? j.categorias : []).join(' · ')}
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1033,25 +1535,58 @@ export function AdminDashboard({
             </div>
 
             <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-3">
-              <h2 className="text-base font-bold text-white">Prioridad Visual (Ofertas Destacadas)</h2>
-              {ofertas.slice(0, 15).map((of) => (
-                <div key={of.id} className="flex items-center justify-between py-2 border-b border-white/5 text-xs">
-                  <div className="truncate pr-3">
-                    <span className="text-white font-medium">{of.titulo}</span>
-                    <span className="text-slate-400"> · {of.vendedorNombre}</span>
+              <h2 className="text-base font-bold text-white">
+                Moderación y Prioridad Visual de Ofertas
+              </h2>
+              {adminOffers.length === 0 && (
+                <p className="text-xs text-slate-400">No hay ofertas publicadas aún.</p>
+              )}
+              {adminOffers.slice(0, 25).map((of) => (
+                <div key={of.id} className="flex items-center justify-between gap-3 py-2 border-b border-white/5 text-xs">
+                  <div className="truncate pr-2">
+                    <span className={`font-medium ${of.activa ? 'text-white' : 'text-slate-500 line-through'}`}>
+                      {of.titulo}
+                    </span>
+                    <span className="text-slate-400">
+                      {' '}
+                      · {of.vendedorNombre} · Stock {safeNum(of.stock)}
+                    </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleFeatured(of)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
-                      of.destacada
-                        ? 'bg-[#F0B90B] text-slate-950'
-                        : 'bg-white/5 text-slate-300 border border-white/10'
-                    }`}
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    {of.destacada ? 'Destacada' : 'Destacar'}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleOfferActive(of)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                        of.activa
+                          ? 'bg-white/5 text-slate-300 border border-white/10 hover:text-rose-300'
+                          : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      }`}
+                    >
+                      {of.activa ? (
+                        <>
+                          <PauseCircle className="w-3 h-3" />
+                          Pausar
+                        </>
+                      ) : (
+                        <>
+                          <PlayCircle className="w-3 h-3" />
+                          Activar
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleFeatured(of)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                        of.destacada
+                          ? 'bg-[#F0B90B] text-slate-950'
+                          : 'bg-white/5 text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      {of.destacada ? 'Destacada' : 'Destacar'}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1059,7 +1594,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'kyc' && (
+      {section === 'kyc' && canAccess('kyc') && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {kycList.length === 0 && (
             <div className="col-span-2 bg-[#111722] border border-white/10 rounded-xl p-8 text-center text-xs text-slate-400">
@@ -1088,18 +1623,20 @@ export function AdminDashboard({
                 </span>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setPreviewImage(k.documentoUrl)}
-                className="block w-full rounded-lg overflow-hidden border border-white/10 bg-[#090D12] cursor-pointer"
-              >
-                <img
-                  src={k.documentoUrl}
-                  alt={`Documento KYC de ${k.nombreCompleto}`}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-44 object-cover"
-                />
-              </button>
+              {k.documentoUrl && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(k.documentoUrl)}
+                  className="block w-full rounded-lg overflow-hidden border border-white/10 bg-[#090D12] cursor-pointer"
+                >
+                  <img
+                    src={k.documentoUrl}
+                    alt={`Documento KYC de ${k.nombreCompleto}`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-44 object-cover"
+                  />
+                </button>
+              )}
 
               {k.estado === 'pendiente' && (
                 <div className="flex gap-2">
@@ -1126,71 +1663,357 @@ export function AdminDashboard({
         </div>
       )}
 
-      {section === 'disputas' && (
+      {section === 'disputas' && canAccess('disputas') && (
         <div className="space-y-4">
-          {activeDisputesOrOrders.length === 0 ? (
+          <div className="flex flex-col sm:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={disputeSearch}
+                onChange={(e) => setDisputeSearch(e.target.value)}
+                placeholder="Buscar por #orden, comprador, vendedor o motivo..."
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-[#111722] border border-white/10 rounded-lg self-start">
+              {(
+                [
+                  { id: 'activas', label: 'Escrow Activas' },
+                  { id: 'disputas', label: `Solo Disputas (${disputes.length})` },
+                  { id: 'todas', label: `Todas (${allOrders.length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setDisputeFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded text-xs font-medium cursor-pointer ${
+                    disputeFilter === tab.id
+                      ? 'bg-emerald-500 text-slate-950 font-semibold'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredDisputeOrders.length === 0 ? (
             <div className="bg-[#111722] border border-white/10 rounded-xl p-8 text-center text-xs text-slate-400">
-              No hay órdenes Escrow activas ni disputas pendientes.
+              No hay órdenes o disputas para este filtro.
             </div>
           ) : (
-            activeDisputesOrOrders.map((ord) => (
-              <div
-                key={ord.id}
-                className="bg-[#111722] border border-white/10 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="font-mono-tabular text-slate-400">#{ord.id}</span>
-                    <span
-                      className={
-                        ord.estado === 'en_disputa' ? 'text-rose-400 font-semibold' : 'text-[#F0B90B]'
-                      }
-                    >
-                      {ord.estado}
-                    </span>
+            filteredDisputeOrders.map((ord) => {
+              const canResolve =
+                ord.estado === 'en_disputa' ||
+                ord.estado === 'pagado_retenido' ||
+                ord.estado === 'entregado_por_vendedor';
+              return (
+                <div
+                  key={ord.id}
+                  className="bg-[#111722] border border-white/10 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-mono-tabular text-slate-400">#{ord.id}</span>
+                      <span
+                        className={
+                          ord.estado === 'en_disputa'
+                            ? 'text-rose-400 font-semibold'
+                            : ord.estado === 'completado'
+                            ? 'text-emerald-400 font-semibold'
+                            : 'text-[#F0B90B]'
+                        }
+                      >
+                        {ord.estado}
+                      </span>
+                    </div>
+                    <div className="text-sm font-semibold text-white">{ord.ofertaTitulo}</div>
+                    <div className="text-xs text-slate-400">
+                      Comprador: {ord.compradorNombre} · Vendedor: {ord.vendedorNombre} · Neto:{' '}
+                      <span className="font-mono-tabular text-white">
+                        {safeNum(ord.montoNetoVendedorUSD).toFixed(2)} USD
+                      </span>
+                    </div>
+                    {ord.motivoDisputa && (
+                      <div className="text-xs text-rose-300 pt-1">Motivo: {ord.motivoDisputa}</div>
+                    )}
                   </div>
-                  <div className="text-sm font-semibold text-white">{ord.ofertaTitulo}</div>
-                  <div className="text-xs text-slate-400">
-                    Comprador: {ord.compradorNombre} · Vendedor: {ord.vendedorNombre} · Neto:{' '}
-                    <span className="font-mono-tabular text-white">
-                      {ord.montoNetoVendedorUSD.toFixed(2)} USD
-                    </span>
-                  </div>
-                  {ord.motivoDisputa && (
-                    <div className="text-xs text-rose-300 pt-1">Motivo: {ord.motivoDisputa}</div>
-                  )}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onInspectOrder(ord.id)}
-                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-xs text-white hover:border-white/30 cursor-pointer"
-                  >
-                    Ver Chat
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleResolveDispute(ord, 'release_seller')}
-                    className="px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 cursor-pointer"
-                  >
-                    Liberar a Vendedor
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleResolveDispute(ord, 'refund_buyer')}
-                    className="px-3 py-2 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 font-semibold text-xs hover:bg-rose-500/30 cursor-pointer"
-                  >
-                    Reembolsar Comprador
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onInspectOrder(ord.id)}
+                      className="px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-xs text-white hover:border-white/30 cursor-pointer"
+                    >
+                      Ver Chat
+                    </button>
+                    {canResolve && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleResolveDispute(ord, 'release_seller')}
+                          className="px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 cursor-pointer"
+                        >
+                          Liberar a Vendedor
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleResolveDispute(ord, 'refund_buyer')}
+                          className="px-3 py-2 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 font-semibold text-xs hover:bg-rose-500/30 cursor-pointer"
+                        >
+                          Reembolsar Comprador
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
 
-      {section === 'config' && (
+      {section === 'equipo' && canAccess('equipo') && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-[#111722] border border-white/10 rounded-xl p-4">
+              <div className="text-xs text-slate-400">Usuarios Registrados</div>
+              <div className="text-2xl font-bold text-white font-mono-tabular mt-1">
+                {usersList.length}
+              </div>
+            </div>
+            <div className="bg-[#111722] border border-emerald-500/25 rounded-xl p-4">
+              <div className="text-xs text-slate-400">Administradores Activos</div>
+              <div className="text-2xl font-bold text-emerald-400 font-mono-tabular mt-1">
+                {usersList.filter((u) => u.rol === 'superadmin').length}
+              </div>
+            </div>
+            <div className="bg-[#111722] border border-[#F0B90B]/25 rounded-xl p-4">
+              <div className="text-xs text-slate-400">Vendedores Verificados</div>
+              <div className="text-2xl font-bold text-[#F0B90B] font-mono-tabular mt-1">
+                {usersList.filter((u) => u.verificado).length}
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-[#111722] border border-white/10 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Gestión de Administradores, Permisos y Usuarios
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Asigna permisos granulares por módulo a tu equipo administrativo o verifica vendedores
+                  directamente.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Buscar usuario por nombre, correo o UID..."
+                  className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="flex items-center gap-1 p-1 bg-[#090D12] border border-white/10 rounded-lg self-start overflow-x-auto max-w-full">
+                {(
+                  [
+                    { id: 'todos', label: 'Todos' },
+                    { id: 'superadmin', label: 'Admins' },
+                    { id: 'vendedor', label: 'Vendedores' },
+                    { id: 'comprador', label: 'Compradores' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setUserRoleFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded text-xs font-medium whitespace-nowrap cursor-pointer ${
+                      userRoleFilter === tab.id
+                        ? 'bg-emerald-500 text-slate-950 font-semibold'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {filteredUsers.length === 0 ? (
+                <p className="text-xs text-slate-400 py-6 text-center">
+                  No se encontraron usuarios para este filtro.
+                </p>
+              ) : (
+                filteredUsers.map((u) => {
+                  const isMaster = u.email === SUPERADMIN_EMAIL;
+                  const admRec = adminsMap.get(u.uid);
+                  const isAdm = isMaster || Boolean(admRec) || u.rol === 'superadmin';
+                  const isEditing = editingAdminUid === u.uid;
+                  const isBusy = teamBusyUid === u.uid;
+
+                  return (
+                    <div
+                      key={u.uid}
+                      className="p-4 rounded-xl bg-[#090D12] border border-white/10 space-y-3"
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {u.online && (
+                              <span
+                                className="w-2 h-2 rounded-full bg-emerald-400 shrink-0"
+                                title="En línea"
+                              />
+                            )}
+                            <span className="text-sm font-semibold text-white truncate">
+                              {u.displayName || 'Usuario'}
+                            </span>
+                            <span
+                              className={`text-xs font-semibold ${
+                                isMaster
+                                  ? 'text-[#F0B90B]'
+                                  : isAdm
+                                  ? 'text-emerald-400'
+                                  : u.verificado
+                                  ? 'text-sky-400'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              {isMaster
+                                ? 'Propietario Principal'
+                                : isAdm
+                                ? 'Administrador'
+                                : u.verificado
+                                ? 'Vendedor Verificado'
+                                : 'Comprador'}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-400 truncate">
+                            {u.email} · UID: <span className="font-mono-tabular">{u.uid.slice(0, 10)}...</span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono-tabular">
+                            Disponible: ${safeNum(u.saldoDisponible).toFixed(2)} USD · Retenido: $
+                            {safeNum(u.saldoRetenido).toFixed(2)} USD · Ventas:{' '}
+                            {safeNum(u.ventasCompletadas)}
+                          </div>
+                          {admRec && !isMaster && (
+                            <div className="text-[11px] text-emerald-300/90">
+                              Permisos:{' '}
+                              {admRec.permisos && admRec.permisos.length > 0
+                                ? admRec.permisos
+                                    .map(
+                                      (p) =>
+                                        ALL_ADMIN_PERMISSIONS.find((def) => def.id === p)?.label || p
+                                    )
+                                    .join(' · ')
+                                : 'Acceso completo'}
+                            </div>
+                          )}
+                        </div>
+
+                        {!isMaster && (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {!isAdm && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleDirectSellerVerify(u)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
+                                  u.verificado
+                                    ? 'border-rose-500/30 text-rose-300 hover:bg-rose-500/10'
+                                    : 'border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10'
+                                }`}
+                              >
+                                {u.verificado ? 'Quitar Verificado' : 'Verificar Vendedor'}
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                isEditing ? setEditingAdminUid(null) : openPermEditor(u)
+                              }
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F0B90B] text-slate-950 text-xs font-bold hover:bg-[#f5c531] cursor-pointer disabled:opacity-50"
+                            >
+                              <UserCog className="w-3.5 h-3.5" />
+                              {isAdm ? 'Editar Permisos' : 'Hacer Admin'}
+                            </button>
+
+                            {isAdm && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleRevokeAdmin(u)}
+                                className="px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-300 text-xs font-semibold hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
+                              >
+                                Revocar Admin
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {isEditing && !isMaster && (
+                        <div className="pt-3 border-t border-white/10 space-y-3">
+                          <div className="text-xs font-semibold text-white">
+                            Permisos habilitados para {u.displayName || u.email}:
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                            {ALL_ADMIN_PERMISSIONS.map((perm) => (
+                              <label
+                                key={perm.id}
+                                className="flex items-center gap-2 p-2.5 rounded-lg bg-[#111722] border border-white/10 text-xs text-slate-200 cursor-pointer hover:border-emerald-500/40"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={draftPermisos.includes(perm.id)}
+                                  onChange={() => toggleDraftPerm(perm.id)}
+                                  className="rounded border-white/20 bg-[#090D12]"
+                                />
+                                <span>{perm.label}</span>
+                              </label>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleSaveAdminPermissions(u)}
+                              className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 cursor-pointer disabled:opacity-50"
+                            >
+                              {isBusy ? 'Guardando...' : 'Guardar Permisos Admin'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingAdminUid(null)}
+                              className="px-4 py-2 rounded-lg bg-white/5 text-slate-300 text-xs hover:text-white cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {section === 'config' && canAccess('config') && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 space-y-6">
             {/* Manual Payment Settings (configuracion/pagos) */}
@@ -1338,169 +2161,169 @@ export function AdminDashboard({
                 Guardar Datos de Pago y Soporte
               </button>
             </form>
+          </div>
 
-            {/* General & NOWPayments Config (configuracion/general) */}
-            <form
-              onSubmit={handleSaveConfig}
-              className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4 lg:col-span-7 self-start"
-            >
+          {/* General & NOWPayments Config (configuracion/general) */}
+          <form
+            onSubmit={handleSaveConfig}
+            className="lg:col-span-7 bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4 self-start"
+          >
+            <div>
+              <h2 className="text-base font-bold text-white">
+                Pasarela NOWPayments, Retiros y Parámetros Globales
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Configuración privada de pagos automáticos, retiros BEP20 y comisiones internas.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <h2 className="text-base font-bold text-white">
-                  Pasarela NOWPayments, Retiros y Parámetros Globales
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Configuración privada de pagos automáticos, retiros BEP20 y comisiones internas.
-                </p>
+                <label className="block text-xs text-slate-400 mb-1">Modo de Cobro</label>
+                <select
+                  value={paymentMode}
+                  onChange={(e) => setPaymentMode(e.target.value as 'automatic' | 'manual')}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="automatic">Modo Automático (NOWPayments USDT)</option>
+                  <option value="manual">Modo Manual (Binance Pay ID / QR + Nequi)</option>
+                </select>
               </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Red Preferida</label>
+                <select
+                  value={preferredNetwork}
+                  onChange={(e) => setPreferredNetwork(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="usdtbsc">usdtbsc (USDT BEP20)</option>
+                  <option value="usdttrc20">usdttrc20 (USDT TRC20)</option>
+                  <option value="usdtsol">usdtsol (USDT Solana)</option>
+                  <option value="usdtmatic">usdtmatic (USDT Polygon)</option>
+                </select>
+              </div>
+            </div>
 
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                NOWPayments API Key (x-api-key)
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={160}
+                value={nowpaymentsApiKey}
+                onChange={(e) => setNowpaymentsApiKey(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-[#F0B90B] font-mono-tabular focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div className="p-4 rounded-lg bg-[#090D12] border border-white/10 space-y-3">
+              <label className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer">
+                <span className="font-semibold">
+                  Habilitar Retiros Automáticos USDT BEP20 (/api/payout)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={autoWithdrawEnabled}
+                  onChange={(e) => setAutoWithdrawEnabled(e.target.checked)}
+                  className="rounded border-white/20 bg-[#111722]"
+                />
+              </label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Modo de Cobro</label>
-                  <select
-                    value={paymentMode}
-                    onChange={(e) => setPaymentMode(e.target.value as 'automatic' | 'manual')}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="automatic">Modo Automático (NOWPayments USDT)</option>
-                    <option value="manual">Modo Manual (Binance Pay ID / QR + Nequi)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">Red Preferida</label>
-                  <select
-                    value={preferredNetwork}
-                    onChange={(e) => setPreferredNetwork(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="usdtbsc">usdtbsc (USDT BEP20)</option>
-                    <option value="usdttrc20">usdttrc20 (USDT TRC20)</option>
-                    <option value="usdtsol">usdtsol (USDT Solana)</option>
-                    <option value="usdtmatic">usdtmatic (USDT Polygon)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  NOWPayments API Key (x-api-key)
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={160}
-                  value={nowpaymentsApiKey}
-                  onChange={(e) => setNowpaymentsApiKey(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-[#F0B90B] font-mono-tabular focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div className="p-4 rounded-lg bg-[#090D12] border border-white/10 space-y-3">
-                <label className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer">
-                  <span className="font-semibold">
-                    Habilitar Retiros Automáticos USDT BEP20 (/api/payout)
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={autoWithdrawEnabled}
-                    onChange={(e) => setAutoWithdrawEnabled(e.target.checked)}
-                    className="rounded border-white/20 bg-[#111722]"
-                  />
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs text-slate-400 mb-1">
-                      Límite Máximo Automático (USD)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="100000"
-                      step="1"
-                      required
-                      value={maxAutoWithdrawUSD}
-                      onChange={(e) => setMaxAutoWithdrawUSD(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-400 mb-1">
-                      Retiro Mínimo Permitido (USD)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="10000"
-                      step="1"
-                      required
-                      value={minWithdrawUSD}
-                      onChange={(e) => setMinWithdrawUSD(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
                   <label className="block text-xs text-slate-400 mb-1">
-                    Tasa de Cambio (1 USD a COP)
+                    Límite Máximo Automático (USD)
                   </label>
                   <input
                     type="number"
-                    min="100"
+                    min="1"
                     max="100000"
+                    step="1"
                     required
-                    value={tasaCOP}
-                    onChange={(e) => setTasaCOP(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
+                    value={maxAutoWithdrawUSD}
+                    onChange={(e) => setMaxAutoWithdrawUSD(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Tarifa Comprador (%)</label>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Retiro Mínimo Permitido (USD)
+                  </label>
                   <input
                     type="number"
-                    step="0.1"
-                    min="0"
-                    max="25"
+                    min="1"
+                    max="10000"
+                    step="1"
                     required
-                    value={comisionCompradorPct}
-                    onChange={(e) => setComisionCompradorPct(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">Comisión Vendedor (%)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    max="25"
-                    required
-                    value={comisionVendedorPct}
-                    onChange={(e) => setComisionVendedorPct(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
+                    value={minWithdrawUSD}
+                    onChange={(e) => setMinWithdrawUSD(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
                   />
                 </div>
               </div>
+            </div>
 
-              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Tasa de Cambio (1 USD a COP)
+                </label>
                 <input
-                  type="checkbox"
-                  checked={sandboxMode}
-                  onChange={(e) => setSandboxMode(e.target.checked)}
-                  className="rounded border-white/20 bg-[#090D12]"
+                  type="number"
+                  min="100"
+                  max="100000"
+                  required
+                  value={tasaCOP}
+                  onChange={(e) => setTasaCOP(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
                 />
-                <span>Modo de pruebas activo (Solo referencia)</span>
-              </label>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Tarifa Comprador (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="25"
+                  required
+                  value={comisionCompradorPct}
+                  onChange={(e) => setComisionCompradorPct(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Comisión Vendedor (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="25"
+                  required
+                  value={comisionVendedorPct}
+                  onChange={(e) => setComisionVendedorPct(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
+                />
+              </div>
+            </div>
 
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 cursor-pointer"
-              >
-                Guardar Configuración Global
-              </button>
-            </form>
-          </div>
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sandboxMode}
+                onChange={(e) => setSandboxMode(e.target.checked)}
+                className="rounded border-white/20 bg-[#090D12]"
+              />
+              <span>Modo de pruebas activo (Solo referencia)</span>
+            </label>
+
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 cursor-pointer"
+            >
+              Guardar Configuración Global
+            </button>
+          </form>
         </div>
       )}
 

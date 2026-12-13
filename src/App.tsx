@@ -20,10 +20,12 @@ import {
   CheckCircle2,
   Gamepad2,
   Headphones,
+  RotateCcw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthModal } from './components/AuthModal';
@@ -43,6 +45,7 @@ import {
   SUPERADMIN_EMAIL,
 } from './types';
 import type {
+  AdminRegistry,
   CategoriaOferta,
   ConfiguracionGeneral,
   ConfiguracionPagos,
@@ -64,10 +67,136 @@ import { playNotificationSound } from './utils/sound';
 
 type CatalogSort = 'recomendados' | 'menor_precio' | 'mayor_calificacion' | 'mas_rapido';
 
+function safeNum(value: unknown, fallback = 0): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function normalizeUsuario(uid: string, raw: Record<string, unknown> | undefined): Usuario {
+  const data = raw ?? {};
+  const rolRaw = data.rol;
+  const rol =
+    rolRaw === 'vendedor' || rolRaw === 'superadmin' || rolRaw === 'comprador'
+      ? rolRaw
+      : 'comprador';
+  const kycRaw = data.kycEstado;
+  const kycEstado =
+    kycRaw === 'pendiente' || kycRaw === 'aprobado' || kycRaw === 'rechazado' || kycRaw === 'ninguno'
+      ? kycRaw
+      : 'ninguno';
+
+  return {
+    uid: String(data.uid || uid),
+    email: String(data.email || ''),
+    displayName: String(data.displayName || 'Jugador'),
+    photoURL: String(data.photoURL || ''),
+    rol,
+    verificado: Boolean(data.verificado),
+    kycEstado,
+    saldoDisponible: safeNum(data.saldoDisponible, 0),
+    saldoRetenido: safeNum(data.saldoRetenido, 0),
+    calificacionPromedio: safeNum(data.calificacionPromedio, 0),
+    totalResenas: safeNum(data.totalResenas, 0),
+    ventasCompletadas: safeNum(data.ventasCompletadas, 0),
+    online: Boolean(data.online),
+    lastOrderId: data.lastOrderId ? String(data.lastOrderId) : undefined,
+    createdAt: data.createdAt as Usuario['createdAt'],
+    updatedAt: data.updatedAt as Usuario['updatedAt'],
+  };
+}
+
+function normalizeJuego(id: string, raw: Record<string, unknown> | undefined): Juego {
+  const data = raw ?? {};
+  const cats = Array.isArray(data.categorias)
+    ? data.categorias.map((c) => String(c)).filter(Boolean)
+    : ['Monedas', 'Cuentas'];
+  return {
+    id: String(data.id || id),
+    nombre: String(data.nombre || id),
+    slug: String(data.slug || id),
+    imagenUrl: String(data.imagenUrl || ''),
+    categorias: cats.length > 0 ? cats : ['Monedas', 'Cuentas'],
+    activo: data.activo !== false,
+    orden: safeNum(data.orden, 99),
+    createdAt: data.createdAt as Juego['createdAt'],
+    updatedAt: data.updatedAt as Juego['updatedAt'],
+  };
+}
+
+function normalizeOferta(id: string, raw: Record<string, unknown> | undefined): Oferta {
+  const data = raw ?? {};
+  const catRaw = String(data.categoria || 'Monedas') as CategoriaOferta;
+  const categoria = CATEGORIAS_OFERTA.includes(catRaw) ? catRaw : 'Monedas';
+  return {
+    id,
+    vendedorId: String(data.vendedorId || ''),
+    vendedorNombre: String(data.vendedorNombre || 'Vendedor'),
+    vendedorVerificado: Boolean(data.vendedorVerificado),
+    vendedorRating: safeNum(data.vendedorRating, 0),
+    juegoId: String(data.juegoId || ''),
+    juegoNombre: String(data.juegoNombre || 'Juego'),
+    categoria,
+    titulo: String(data.titulo || 'Oferta gamer'),
+    descripcion: String(data.descripcion || ''),
+    precioBase: Math.max(0.01, safeNum(data.precioBase, 1)),
+    monedaBase: data.monedaBase === 'COP' ? 'COP' : 'USD',
+    tiempoEntregaMin: Math.max(1, Math.floor(safeNum(data.tiempoEntregaMin, 15))),
+    stock: Math.max(0, Math.floor(safeNum(data.stock, 0))),
+    destacada: Boolean(data.destacada),
+    activa: data.activa !== false,
+    lastOrderId: data.lastOrderId ? String(data.lastOrderId) : undefined,
+    createdAt: data.createdAt as Oferta['createdAt'],
+    updatedAt: data.updatedAt as Oferta['updatedAt'],
+  };
+}
+
+function normalizeOrden(id: string, raw: Record<string, unknown> | undefined): Orden {
+  const data = raw ?? {};
+  return {
+    id,
+    compradorId: String(data.compradorId || ''),
+    compradorNombre: String(data.compradorNombre || 'Comprador'),
+    vendedorId: String(data.vendedorId || ''),
+    vendedorNombre: String(data.vendedorNombre || 'Vendedor'),
+    ofertaId: String(data.ofertaId || ''),
+    ofertaTitulo: String(data.ofertaTitulo || 'Orden'),
+    juegoNombre: String(data.juegoNombre || ''),
+    categoria: String(data.categoria || 'Monedas'),
+    cantidad: Math.max(1, Math.floor(safeNum(data.cantidad, 1))),
+    precioSubtotalUSD: safeNum(data.precioSubtotalUSD, 0),
+    comisionCompradorUSD: safeNum(data.comisionCompradorUSD, 0),
+    comisionVendedorUSD: safeNum(data.comisionVendedorUSD, 0),
+    montoNetoVendedorUSD: safeNum(data.montoNetoVendedorUSD, 0),
+    totalPagadoUSD: safeNum(data.totalPagadoUSD, 0),
+    tasaCOPSnapshot: safeNum(data.tasaCOPSnapshot, 4200) || 4200,
+    metodoPago: (data.metodoPago as Orden['metodoPago']) || 'BINANCE_PAY_MANUAL',
+    referenciaPago: String(data.referenciaPago || ''),
+    referenciaPagoNorm: data.referenciaPagoNorm ? String(data.referenciaPagoNorm) : undefined,
+    comprobantePagoUrl: String(data.comprobantePagoUrl || ''),
+    nowpaymentsPaymentId: data.nowpaymentsPaymentId ? String(data.nowpaymentsPaymentId) : undefined,
+    nowpaymentsAddress: data.nowpaymentsAddress ? String(data.nowpaymentsAddress) : undefined,
+    nowpaymentsPayAmount:
+      data.nowpaymentsPayAmount !== undefined ? safeNum(data.nowpaymentsPayAmount, 0) : undefined,
+    nowpaymentsPayCurrency: data.nowpaymentsPayCurrency
+      ? String(data.nowpaymentsPayCurrency)
+      : undefined,
+    nowpaymentsStatus: data.nowpaymentsStatus ? String(data.nowpaymentsStatus) : undefined,
+    estado: (data.estado as Orden['estado']) || 'verificando_pago',
+    evidenciaEntregaUrl: String(data.evidenciaEntregaUrl || ''),
+    notaEntrega: String(data.notaEntrega || ''),
+    motivoDisputa: String(data.motivoDisputa || ''),
+    resolucionAdmin: String(data.resolucionAdmin || ''),
+    resenado: Boolean(data.resenado),
+    createdAt: data.createdAt as Orden['createdAt'],
+    updatedAt: data.updatedAt as Orden['updatedAt'],
+  };
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [usuario, setUsuario] = useState<Usuario | null>(null);
+  const [adminRegistry, setAdminRegistry] = useState<AdminRegistry | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('catalogo');
   const [currency, setCurrency] = useState<Moneda>('USD');
@@ -106,11 +235,30 @@ export default function App() {
       setFbUser(user);
       if (!user) {
         setUsuario(null);
+        setAdminRegistry(null);
         setAuthReady(true);
         return;
       }
 
       const isMasterAdmin = user.email === SUPERADMIN_EMAIL && user.emailVerified === true;
+      let isAdminFromRegistry = false;
+      if (user.emailVerified) {
+        try {
+          const admSnap = await getDoc(doc(db, 'admins', user.uid));
+          if (admSnap.exists()) {
+            isAdminFromRegistry = true;
+            setAdminRegistry(admSnap.data() as AdminRegistry);
+          } else {
+            setAdminRegistry(null);
+          }
+        } catch {
+          setAdminRegistry(null);
+        }
+      } else {
+        setAdminRegistry(null);
+      }
+
+      const hasAdminAccess = isMasterAdmin || isAdminFromRegistry;
       const userRef = doc(db, 'usuarios', user.uid);
       const pubRef = doc(db, 'perfiles_publicos', user.uid);
 
@@ -150,7 +298,7 @@ export default function App() {
             updatedAt: serverTimestamp(),
           });
           await batch.commit();
-        } else if (isMasterAdmin && snap.data().rol !== 'superadmin') {
+        } else if (hasAdminAccess && snap.data().rol !== 'superadmin') {
           await updateDoc(userRef, {
             rol: 'superadmin',
             verificado: true,
@@ -160,7 +308,7 @@ export default function App() {
         }
 
         // One-time catalog & payment config bootstrap when SuperAdmin signs in
-        if (isMasterAdmin) {
+        if (hasAdminAccess) {
           const [cfgSnap, pagosSnap, gamesSnap] = await Promise.all([
             getDoc(doc(db, 'configuracion', 'general')),
             getDoc(doc(db, 'configuracion', 'pagos')),
@@ -195,6 +343,7 @@ export default function App() {
           }
         }
       } catch (err) {
+        console.error('Error sincronizando usuario:', err);
         handleFirestoreError(err, OperationType.WRITE, `usuarios/${user.uid}`);
       } finally {
         setAuthReady(true);
@@ -204,20 +353,38 @@ export default function App() {
     return unsub;
   }, []);
 
-  // 2. Live Usuario profile & balances
+  // 2. Live Usuario profile & AdminRegistry permissions
   useEffect(() => {
     if (!authReady || !fbUser) return;
     const path = `usuarios/${fbUser.uid}`;
-    const unsub = onSnapshot(
+    const unsubUser = onSnapshot(
       doc(db, 'usuarios', fbUser.uid),
       (snap) => {
         if (snap.exists()) {
-          setUsuario(snap.data() as Usuario);
+          setUsuario(normalizeUsuario(snap.id, snap.data() as Record<string, unknown>));
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, path)
+      (err) => {
+        console.error(`Firestore snapshot error en ${path}:`, err);
+      }
     );
-    return unsub;
+
+    const unsubAdmin = fbUser.emailVerified
+      ? onSnapshot(
+          doc(db, 'admins', fbUser.uid),
+          (snap) => {
+            setAdminRegistry(snap.exists() ? (snap.data() as AdminRegistry) : null);
+          },
+          () => {
+            setAdminRegistry(null);
+          }
+        )
+      : undefined;
+
+    return () => {
+      unsubUser();
+      if (unsubAdmin) unsubAdmin();
+    };
   }, [authReady, fbUser]);
 
   // 2b. Real-time Online Presence Sync
@@ -267,45 +434,77 @@ export default function App() {
         if (snap.exists()) {
           const data = snap.data() as Partial<ConfiguracionGeneral>;
           setConfig({
-            ...DEFAULT_CONFIG,
-            ...data,
-            nowpaymentsApiKey: data.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey,
-            preferredNetwork: data.preferredNetwork || DEFAULT_CONFIG.preferredNetwork,
-            paymentMode: data.paymentMode || DEFAULT_CONFIG.paymentMode,
-            autoWithdrawEnabled: data.autoWithdrawEnabled ?? DEFAULT_CONFIG.autoWithdrawEnabled,
-            maxAutoWithdrawUSD: data.maxAutoWithdrawUSD ?? DEFAULT_CONFIG.maxAutoWithdrawUSD,
-            minWithdrawUSD: data.minWithdrawUSD ?? DEFAULT_CONFIG.minWithdrawUSD,
+            tasaCOP: safeNum(data.tasaCOP, DEFAULT_CONFIG.tasaCOP) || DEFAULT_CONFIG.tasaCOP,
+            comisionCompradorPct: safeNum(
+              data.comisionCompradorPct,
+              DEFAULT_CONFIG.comisionCompradorPct
+            ),
+            comisionVendedorPct: safeNum(
+              data.comisionVendedorPct,
+              DEFAULT_CONFIG.comisionVendedorPct
+            ),
+            sandboxMode: Boolean(data.sandboxMode),
+            nowpaymentsApiKey:
+              String(data.nowpaymentsApiKey || '').trim() || DEFAULT_CONFIG.nowpaymentsApiKey,
+            preferredNetwork:
+              String(data.preferredNetwork || '').trim() || DEFAULT_CONFIG.preferredNetwork,
+            paymentMode: data.paymentMode === 'manual' ? 'manual' : 'automatic',
+            autoWithdrawEnabled:
+              data.autoWithdrawEnabled ?? DEFAULT_CONFIG.autoWithdrawEnabled,
+            maxAutoWithdrawUSD:
+              safeNum(data.maxAutoWithdrawUSD, DEFAULT_CONFIG.maxAutoWithdrawUSD) ||
+              DEFAULT_CONFIG.maxAutoWithdrawUSD,
+            minWithdrawUSD:
+              safeNum(data.minWithdrawUSD, DEFAULT_CONFIG.minWithdrawUSD) ||
+              DEFAULT_CONFIG.minWithdrawUSD,
+            updatedAt: data.updatedAt,
+            updatedBy: data.updatedBy,
           });
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, 'configuracion/general')
+      (err) => {
+        console.error('Error cargando configuracion/general:', err);
+      }
     );
 
     const unsubPagos = onSnapshot(
       doc(db, 'configuracion', 'pagos'),
       (snap) => {
         if (snap.exists()) {
+          const d = snap.data() as Partial<ConfiguracionPagos>;
           setPaymentConfig({
-            ...DEFAULT_PAYMENT_CONFIG,
-            ...(snap.data() as Partial<ConfiguracionPagos>),
+            binancePayId: String(d.binancePayId || DEFAULT_PAYMENT_CONFIG.binancePayId),
+            imagenQrUrl: String(d.imagenQrUrl || ''),
+            nequiNumero: String(d.nequiNumero || ''),
+            nequiTitular: String(d.nequiTitular || ''),
+            instrucciones: String(d.instrucciones || DEFAULT_PAYMENT_CONFIG.instrucciones),
+            soporteWhatsapp: String(d.soporteWhatsapp || DEFAULT_PAYMENT_CONFIG.soporteWhatsapp),
+            soporteTelegram: String(d.soporteTelegram || DEFAULT_PAYMENT_CONFIG.soporteTelegram),
+            updatedAt: d.updatedAt,
+            updatedBy: d.updatedBy,
           });
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, 'configuracion/pagos')
+      (err) => {
+        console.error('Error cargando configuracion/pagos:', err);
+      }
     );
 
     const unsubGames = onSnapshot(
       query(collection(db, 'juegos'), orderBy('orden', 'asc'), limit(40)),
       (snap) => {
         if (!snap.empty) {
-          setJuegos(
-            snap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as Omit<Juego, 'id'>) }))
-              .filter((g) => g.activo)
-          );
+          const normalized = snap.docs
+            .map((d) => normalizeJuego(d.id, d.data() as Record<string, unknown>))
+            .filter((g) => g.activo);
+          if (normalized.length > 0) {
+            setJuegos(normalized);
+          }
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'juegos')
+      (err) => {
+        console.error('Error cargando juegos:', err);
+      }
     );
 
     const unsubOffers = onSnapshot(
@@ -317,9 +516,13 @@ export default function App() {
         limit(60)
       ),
       (snap) => {
-        setOfertas(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Oferta, 'id'>) })));
+        setOfertas(
+          snap.docs.map((d) => normalizeOferta(d.id, d.data() as Record<string, unknown>))
+        );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'ofertas')
+      (err) => {
+        console.error('Error cargando ofertas:', err);
+      }
     );
 
     const unsubProfiles = onSnapshot(
@@ -327,11 +530,25 @@ export default function App() {
       (snap) => {
         const map: Record<string, PerfilPublico> = {};
         snap.docs.forEach((d) => {
-          map[d.id] = d.data() as PerfilPublico;
+          const raw = d.data() as Record<string, unknown>;
+          map[d.id] = {
+            uid: String(raw.uid || d.id),
+            displayName: String(raw.displayName || 'Usuario'),
+            photoURL: String(raw.photoURL || ''),
+            verificado: Boolean(raw.verificado),
+            calificacionPromedio: safeNum(raw.calificacionPromedio, 0),
+            totalResenas: safeNum(raw.totalResenas, 0),
+            ventasCompletadas: safeNum(raw.ventasCompletadas, 0),
+            online: Boolean(raw.online),
+            lastOrderId: raw.lastOrderId ? String(raw.lastOrderId) : undefined,
+            updatedAt: raw.updatedAt as PerfilPublico['updatedAt'],
+          };
         });
         setPublicProfiles(map);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'perfiles_publicos')
+      (err) => {
+        console.error('Error cargando perfiles_publicos:', err);
+      }
     );
 
     return () => {
@@ -372,7 +589,7 @@ export default function App() {
     const unsubBuyer = onSnapshot(
       qBuyer,
       (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Orden, 'id'>) }));
+        const list = snap.docs.map((d) => normalizeOrden(d.id, d.data() as Record<string, unknown>));
         if (buyerInitRef.current) {
           const changedToActionable = list.some((ord) => {
             const prev = knownBuyerOrdersRef.current.get(ord.id);
@@ -393,13 +610,15 @@ export default function App() {
         knownBuyerOrdersRef.current = new Map(list.map((o) => [o.id, o.estado]));
         setBuyerOrders(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'ordenes')
+      (err) => {
+        console.error('Error cargando órdenes de compra:', err);
+      }
     );
 
     const unsubSeller = onSnapshot(
       qSeller,
       (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Orden, 'id'>) }));
+        const list = snap.docs.map((d) => normalizeOrden(d.id, d.data() as Record<string, unknown>));
         if (sellerInitRef.current) {
           const hasNewOrApproved = list.some((ord) => {
             const prev = knownSellerOrdersRef.current.get(ord.id);
@@ -414,7 +633,9 @@ export default function App() {
         knownSellerOrdersRef.current = new Map(list.map((o) => [o.id, o.estado]));
         setSellerOrders(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'ordenes')
+      (err) => {
+        console.error('Error cargando órdenes de venta:', err);
+      }
     );
 
     return () => {
@@ -422,6 +643,11 @@ export default function App() {
       unsubSeller();
     };
   }, [authReady, fbUser]);
+
+  const isPrincipalAdmin = Boolean(fbUser?.emailVerified && fbUser?.email === SUPERADMIN_EMAIL);
+  const isVerifiedAdmin = Boolean(
+    fbUser?.emailVerified && (isPrincipalAdmin || usuario?.rol === 'superadmin' || adminRegistry)
+  );
 
   const allUserOrders = useMemo(() => {
     const map = new Map<string, Orden>();
@@ -446,6 +672,17 @@ export default function App() {
     [allUserOrders]
   );
 
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() || selectedGameId !== 'all' || selectedCategory !== 'Todas' || onlyVerified
+  );
+
+  const resetCatalogFilters = () => {
+    setSearchQuery('');
+    setSelectedGameId('all');
+    setSelectedCategory('Todas');
+    setOnlyVerified(false);
+  };
+
   const filteredOffers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = ofertas.filter((of) => {
@@ -455,7 +692,7 @@ export default function App() {
         return false;
       }
       if (q) {
-        const hay = `${of.titulo} ${of.descripcion} ${of.juegoNombre} ${of.vendedorNombre}`.toLowerCase();
+        const hay = `${of.titulo || ''} ${of.descripcion || ''} ${of.juegoNombre || ''} ${of.vendedorNombre || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -468,15 +705,15 @@ export default function App() {
         return priceA - priceB;
       }
       if (sortBy === 'mayor_calificacion') {
-        const rateA = publicProfiles[a.vendedorId]?.calificacionPromedio ?? a.vendedorRating ?? 0;
-        const rateB = publicProfiles[b.vendedorId]?.calificacionPromedio ?? b.vendedorRating ?? 0;
+        const rateA = safeNum(publicProfiles[a.vendedorId]?.calificacionPromedio, a.vendedorRating);
+        const rateB = safeNum(publicProfiles[b.vendedorId]?.calificacionPromedio, b.vendedorRating);
         if (rateB !== rateA) return rateB - rateA;
         return Number(b.destacada) - Number(a.destacada);
       }
       if (sortBy === 'mas_rapido') {
-        if (a.tiempoEntregaMin !== b.tiempoEntregaMin) {
-          return a.tiempoEntregaMin - b.tiempoEntregaMin;
-        }
+        const ta = safeNum(a.tiempoEntregaMin, 15);
+        const tb = safeNum(b.tiempoEntregaMin, 15);
+        if (ta !== tb) return ta - tb;
         return Number(b.destacada) - Number(a.destacada);
       }
       return Number(b.destacada) - Number(a.destacada);
@@ -496,6 +733,7 @@ export default function App() {
       ]);
     }
     await signOut(auth);
+    setAdminRegistry(null);
     setActiveTab('catalogo');
   };
 
@@ -507,6 +745,7 @@ export default function App() {
         currency={currency}
         onChangeCurrency={setCurrency}
         usuario={usuario}
+        isAdmin={isVerifiedAdmin}
         onOpenAuth={() => setAuthModalOpen(true)}
         onSignOut={handleSignOut}
         activeOrdersCount={activeOrdersCount}
@@ -541,12 +780,22 @@ export default function App() {
                   <div className="relative flex-1">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
-                      type="search"
+                      type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Buscar Valorant, Robux, FC Coins, Boosting..."
-                      className="w-full pl-10 pr-4 py-3 rounded-lg bg-[#111722] border border-white/10 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                      className="w-full pl-10 pr-9 py-3 rounded-lg bg-[#111722] border border-white/10 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
                     />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Limpiar búsqueda"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -608,6 +857,7 @@ export default function App() {
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
                 {juegos.map((juego) => {
                   const selected = selectedGameId === juego.id;
+                  const cats = Array.isArray(juego.categorias) ? juego.categorias : [];
                   return (
                     <button
                       key={juego.id}
@@ -637,7 +887,7 @@ export default function App() {
                       <div className="p-3">
                         <div className="text-sm font-semibold text-white truncate">{juego.nombre}</div>
                         <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                          {juego.categorias.slice(0, 2).join(' · ')}
+                          {cats.slice(0, 2).join(' · ')}
                         </div>
                       </div>
                     </button>
@@ -667,6 +917,10 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-xs text-slate-400 font-mono-tabular px-1">
+                    {filteredOffers.length} {filteredOffers.length === 1 ? 'oferta' : 'ofertas'}
+                  </span>
+
                   <div className="relative inline-flex items-center">
                     <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
                     <select
@@ -694,6 +948,17 @@ export default function App() {
                     <SlidersHorizontal className="w-3.5 h-3.5" />
                     Solo Verificados
                   </button>
+
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={resetCatalogFilters}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-[#111722] text-xs font-medium text-slate-300 hover:text-white hover:border-white/25 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Limpiar
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -707,6 +972,16 @@ export default function App() {
                     Prueba otro juego o categoría, o sé el primero en publicar una oferta como
                     Vendedor Verificado.
                   </p>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={resetCatalogFilters}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Mostrar todas las ofertas
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -749,9 +1024,11 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'admin' && usuario?.rol === 'superadmin' && fbUser?.emailVerified && (
+        {activeTab === 'admin' && usuario && isVerifiedAdmin && (
           <AdminDashboard
             usuario={usuario}
+            isPrincipalAdmin={isPrincipalAdmin}
+            adminRecord={adminRegistry}
             config={config}
             paymentConfig={paymentConfig}
             currency={currency}

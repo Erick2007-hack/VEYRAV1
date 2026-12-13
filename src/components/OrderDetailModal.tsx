@@ -105,12 +105,105 @@ export function OrderDetailModal({
     initialMsgLoadedRef.current = false;
     confirmingNpRef.current = false;
     setLiveNpStatus('');
-  }, [ordenId]);
+    setActionError('');
+    setChatError('');
+
+    if (!ordenId) {
+      setOrden(null);
+      setMensajes([]);
+      return;
+    }
+
+    const unsubOrd = onSnapshot(
+      doc(db, 'ordenes', ordenId),
+      (snap) => {
+        if (!snap.exists()) {
+          setOrden(null);
+          return;
+        }
+        const d = snap.data() as Record<string, unknown>;
+        setOrden({
+          id: snap.id,
+          compradorId: String(d.compradorId || ''),
+          compradorNombre: String(d.compradorNombre || 'Comprador'),
+          vendedorId: String(d.vendedorId || ''),
+          vendedorNombre: String(d.vendedorNombre || 'Vendedor'),
+          ofertaId: String(d.ofertaId || ''),
+          ofertaTitulo: String(d.ofertaTitulo || 'Orden'),
+          juegoNombre: String(d.juegoNombre || ''),
+          categoria: String(d.categoria || 'Monedas'),
+          cantidad: Math.max(1, Number(d.cantidad ?? 1) || 1),
+          precioSubtotalUSD: Number(d.precioSubtotalUSD ?? 0) || 0,
+          comisionCompradorUSD: Number(d.comisionCompradorUSD ?? 0) || 0,
+          comisionVendedorUSD: Number(d.comisionVendedorUSD ?? 0) || 0,
+          montoNetoVendedorUSD: Number(d.montoNetoVendedorUSD ?? 0) || 0,
+          totalPagadoUSD: Number(d.totalPagadoUSD ?? 0) || 0,
+          tasaCOPSnapshot: Number(d.tasaCOPSnapshot ?? 4200) || 4200,
+          metodoPago: (d.metodoPago as Orden['metodoPago']) || 'BINANCE_PAY_MANUAL',
+          referenciaPago: String(d.referenciaPago || ''),
+          referenciaPagoNorm: d.referenciaPagoNorm ? String(d.referenciaPagoNorm) : undefined,
+          comprobantePagoUrl: String(d.comprobantePagoUrl || ''),
+          nowpaymentsPaymentId: d.nowpaymentsPaymentId ? String(d.nowpaymentsPaymentId) : undefined,
+          nowpaymentsAddress: d.nowpaymentsAddress ? String(d.nowpaymentsAddress) : undefined,
+          nowpaymentsPayAmount:
+            d.nowpaymentsPayAmount !== undefined ? Number(d.nowpaymentsPayAmount) : undefined,
+          nowpaymentsPayCurrency: d.nowpaymentsPayCurrency
+            ? String(d.nowpaymentsPayCurrency)
+            : undefined,
+          nowpaymentsStatus: d.nowpaymentsStatus ? String(d.nowpaymentsStatus) : undefined,
+          estado: (d.estado as Orden['estado']) || 'verificando_pago',
+          evidenciaEntregaUrl: String(d.evidenciaEntregaUrl || ''),
+          notaEntrega: String(d.notaEntrega || ''),
+          motivoDisputa: String(d.motivoDisputa || ''),
+          resolucionAdmin: String(d.resolucionAdmin || ''),
+          resenado: Boolean(d.resenado),
+          createdAt: d.createdAt as Orden['createdAt'],
+          updatedAt: d.updatedAt as Orden['updatedAt'],
+        });
+      },
+      (err) => {
+        console.error('Error cargando detalle de orden:', err);
+      }
+    );
+
+    const unsubMsgs = onSnapshot(
+      query(collection(db, 'ordenes', ordenId, 'mensajes'), orderBy('createdAt', 'asc'), limit(120)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<MensajeOrden, 'id'>),
+        }));
+        if (initialMsgLoadedRef.current) {
+          const hasIncoming = list.some(
+            (m) => !knownMsgIdsRef.current.has(m.id) && m.autorId !== usuario.uid
+          );
+          if (hasIncoming) {
+            playNotificationSound('message');
+          }
+        } else {
+          initialMsgLoadedRef.current = true;
+        }
+        knownMsgIdsRef.current = new Set(list.map((m) => m.id));
+        setMensajes(list);
+        window.setTimeout(() => {
+          chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }, 60);
+      },
+      (err) => {
+        console.error('Error cargando mensajes de orden:', err);
+      }
+    );
+
+    return () => {
+      unsubOrd();
+      unsubMsgs();
+    };
+  }, [ordenId, usuario.uid]);
 
   const checkNowpaymentsOrder = useCallback(
     async (targetOrden: Orden) => {
       const paymentId = targetOrden.nowpaymentsPaymentId;
-      const apiKey = (config.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey).trim();
+      const apiKey = (config?.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey).trim();
       if (!paymentId || !apiKey) return;
 
       setCheckingNp(true);
@@ -203,7 +296,10 @@ export function OrderDetailModal({
     orden.estado === 'completado' ||
     orden.estado === 'reembolsado' ||
     orden.estado === 'pago_rechazado';
-  const statusMeta = ESTADO_LABELS[orden.estado];
+  const statusMeta = ESTADO_LABELS[orden?.estado] ?? {
+    label: orden?.estado || 'En proceso',
+    color: 'text-slate-300',
+  };
 
   const handleCopyMessage = async (msgId: string, texto: string) => {
     try {
@@ -460,10 +556,13 @@ export function OrderDetailModal({
             <div>
               <span className="text-slate-500 block">Total pagado</span>
               <span className="text-[#F0B90B] font-mono-tabular font-bold">
-                {orden.totalPagadoUSD.toFixed(2)} USDT
+                {Number(orden?.totalPagadoUSD ?? 0).toFixed(2)} USDT
               </span>
               <span className="block text-[11px] text-slate-400 font-mono-tabular">
-                {formatMoney(fromUSD(orden.totalPagadoUSD, currency, config.tasaCOP), currency)}
+                {formatMoney(
+                  fromUSD(Number(orden?.totalPagadoUSD ?? 0), currency, config?.tasaCOP ?? 4200),
+                  currency
+                )}
               </span>
             </div>
             <div>

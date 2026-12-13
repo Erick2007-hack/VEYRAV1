@@ -19,6 +19,7 @@ import {
   ArrowUpRight,
   BadgeCheck,
   Clock,
+  Download,
   History,
   Lock,
   Plus,
@@ -110,7 +111,7 @@ export function SellerDashboard({
           setKycRequest(null);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `solicitudes_kyc/${usuario.uid}`)
+      (err) => console.error('Error cargando KYC del vendedor:', err)
     );
 
     const retirosQ = query(
@@ -124,14 +125,14 @@ export function SellerDashboard({
       (snap) => {
         setRetiros(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Retiro, 'id'>) })));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'retiros')
+      (err) => console.error('Error cargando retiros del vendedor:', err)
     );
 
     return () => {
       unsubKyc();
       unsubRetiros();
     };
-  }, [usuario]);
+  }, [usuario?.uid]);
 
   const canSell = usuario ? usuario.verificado || usuario.rol === 'superadmin' : false;
   const myOffers = useMemo(
@@ -140,7 +141,10 @@ export function SellerDashboard({
   );
 
   const walletTransactions = useMemo(() => {
-    const saleItems = sellerOrders
+    const safeSellerOrders = Array.isArray(sellerOrders) ? sellerOrders : [];
+    const safeRetiros = Array.isArray(retiros) ? retiros : [];
+
+    const saleItems = safeSellerOrders
       .filter((o) => o.estado !== 'pago_rechazado')
       .map((o) => {
         let estadoLabel = 'En garantía';
@@ -155,9 +159,9 @@ export function SellerDashboard({
         return {
           id: `sale-${o.id}`,
           tipo: 'venta' as const,
-          titulo: o.ofertaTitulo,
-          detalle: `Orden #${o.id.slice(-8)} · Comprador: ${o.compradorNombre}`,
-          montoUSD: o.montoNetoVendedorUSD,
+          titulo: o.ofertaTitulo || 'Venta',
+          detalle: `Orden #${o.id.slice(-8)} · Comprador: ${o.compradorNombre || 'Comprador'}`,
+          montoUSD: Number(o.montoNetoVendedorUSD ?? 0) || 0,
           signo: '+' as const,
           estadoLabel,
           estadoColor,
@@ -165,7 +169,7 @@ export function SellerDashboard({
         };
       });
 
-    const withdrawalItems = retiros.map((r) => {
+    const withdrawalItems = safeRetiros.map((r) => {
       let estadoLabel = 'Procesando';
       let estadoColor = 'text-[#F0B90B]';
       if (r.estado === 'completado') {
@@ -185,8 +189,8 @@ export function SellerDashboard({
         id: `ret-${r.id}`,
         tipo: 'retiro' as const,
         titulo: `Retiro · ${r.metodo === 'USDT_BSC' ? 'USDT (BEP20)' : r.metodo}`,
-        detalle: `Destino: ${r.cuentaDestino}`,
-        montoUSD: r.montoUSD,
+        detalle: `Destino: ${r.cuentaDestino || ''}`,
+        montoUSD: Number(r.montoUSD ?? 0) || 0,
         signo: '-' as const,
         estadoLabel,
         estadoColor,
@@ -339,9 +343,40 @@ export function SellerDashboard({
     }
   };
 
-  const minWithdrawUSD = Math.max(1, Number(config.minWithdrawUSD || 5));
-  const maxAutoWithdrawUSD = Math.max(1, Number(config.maxAutoWithdrawUSD || 50));
-  const autoWithdrawActive = config.autoWithdrawEnabled ?? true;
+  const minWithdrawUSD = Math.max(1, Number(config?.minWithdrawUSD ?? 5) || 5);
+  const maxAutoWithdrawUSD = Math.max(1, Number(config?.maxAutoWithdrawUSD ?? 50) || 50);
+  const autoWithdrawActive = config?.autoWithdrawEnabled ?? true;
+  const safeTasaCOP = Number(config?.tasaCOP ?? 4200) || 4200;
+  const safeSaldoDisponible = Number(usuario?.saldoDisponible ?? 0) || 0;
+  const safeSaldoRetenido = Number(usuario?.saldoRetenido ?? 0) || 0;
+  const safeVentasCompletadas = Number(usuario?.ventasCompletadas ?? 0) || 0;
+  const safeCalificacion = Number(usuario?.calificacionPromedio ?? 0) || 0;
+  const safeTotalResenas = Number(usuario?.totalResenas ?? 0) || 0;
+
+  const handleExportWalletCsv = () => {
+    const rows: string[][] = [
+      ['Tipo', 'Concepto', 'Detalle', 'Monto (USDT)', 'Estado'],
+      ...walletTransactions.map((tx) => [
+        tx.tipo,
+        tx.titulo,
+        tx.detalle,
+        `${tx.signo}${tx.montoUSD.toFixed(2)}`,
+        tx.estadoLabel,
+      ]),
+    ];
+    const csv = rows
+      .map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `veyra_billetera_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   const handleRequestWithdrawal = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -356,7 +391,7 @@ export function SellerDashboard({
       setRetiroMsg(`El monto mínimo de retiro es ${minWithdrawUSD.toFixed(2)} USD.`);
       return;
     }
-    if (montoUSD > usuario.saldoDisponible) {
+    if (montoUSD > safeSaldoDisponible) {
       setRetiroIsError(true);
       setRetiroMsg('Saldo disponible insuficiente.');
       return;
@@ -394,11 +429,11 @@ export function SellerDashboard({
           montoUSD: Number(montoUSD.toFixed(2)),
           metodo: retiroMetodo,
           cuentaDestino: destino,
-          tasaCOPSnapshot: config.tasaCOP,
+          tasaCOPSnapshot: safeTasaCOP,
           montoLocalEstimado:
             retiroMetodo === 'USDT_BSC' || retiroMetodo === 'BINANCE_USDT'
               ? Number(montoUSD.toFixed(2))
-              : Math.round(montoUSD * config.tasaCOP),
+              : Math.round(montoUSD * safeTasaCOP),
           estado: shouldAutoPayout ? 'pendiente' : 'pendiente_revision',
           notaAdmin: shouldAutoPayout
             ? 'Iniciando transferencia automática vía NOWPayments...'
@@ -612,10 +647,10 @@ export function SellerDashboard({
             <Wallet className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="text-2xl font-bold text-white font-mono-tabular">
-            {usuario.saldoDisponible.toFixed(2)} USDT
+            {safeSaldoDisponible.toFixed(2)} USDT
           </div>
           <div className="text-xs text-slate-400 font-mono-tabular">
-            ≈ {formatMoney(fromUSD(usuario.saldoDisponible, currency, config.tasaCOP), currency)}
+            ≈ {formatMoney(fromUSD(safeSaldoDisponible, currency, safeTasaCOP), currency)}
           </div>
         </div>
 
@@ -625,10 +660,10 @@ export function SellerDashboard({
             <Lock className="w-4 h-4 text-[#F0B90B]" />
           </div>
           <div className="text-2xl font-bold text-[#F0B90B] font-mono-tabular">
-            {usuario.saldoRetenido.toFixed(2)} USDT
+            {safeSaldoRetenido.toFixed(2)} USDT
           </div>
           <div className="text-xs text-slate-400 font-mono-tabular">
-            ≈ {formatMoney(fromUSD(usuario.saldoRetenido, currency, config.tasaCOP), currency)}
+            ≈ {formatMoney(fromUSD(safeSaldoRetenido, currency, safeTasaCOP), currency)}
           </div>
         </div>
 
@@ -638,10 +673,10 @@ export function SellerDashboard({
             <BadgeCheck className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="text-2xl font-bold text-white font-mono-tabular">
-            {usuario.ventasCompletadas} ventas
+            {safeVentasCompletadas} ventas
           </div>
           <div className="text-xs text-slate-400 font-mono-tabular">
-            Promedio: {usuario.calificacionPromedio.toFixed(1)} / 5.0 ({usuario.totalResenas} reseñas)
+            Promedio: {safeCalificacion.toFixed(1)} / 5.0 ({safeTotalResenas} reseñas)
           </div>
         </div>
       </div>
@@ -833,7 +868,7 @@ export function SellerDashboard({
               </span>
             </div>
 
-            {usuario.saldoDisponible < minWithdrawUSD && (
+            {safeSaldoDisponible < minWithdrawUSD && (
               <div className="p-3 rounded-lg bg-[#090D12] border border-white/10 text-xs text-slate-400">
                 Necesitas al menos{' '}
                 <span className="font-mono-tabular font-semibold text-white">
@@ -880,7 +915,7 @@ export function SellerDashboard({
               />
               <button
                 type="submit"
-                disabled={retiroLoading || usuario.saldoDisponible < minWithdrawUSD}
+                disabled={retiroLoading || safeSaldoDisponible < minWithdrawUSD}
                 className="sm:col-span-3 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#F0B90B] text-slate-950 font-bold text-xs hover:bg-[#f5c531] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 <ArrowUpRight className="w-4 h-4" />
@@ -911,9 +946,21 @@ export function SellerDashboard({
             <History className="w-5 h-5 text-emerald-400" />
             <h2 className="text-lg font-bold text-white">Historial de Transacciones de Billetera</h2>
           </div>
-          <span className="text-xs text-slate-400 font-mono-tabular">
-            {walletTransactions.length} movimientos
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-slate-400 font-mono-tabular">
+              {walletTransactions.length} movimientos
+            </span>
+            {walletTransactions.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportWalletCsv}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-slate-200 hover:border-emerald-500/40 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                Exportar CSV
+              </button>
+            )}
+          </div>
         </div>
 
         {walletTransactions.length === 0 ? (
@@ -957,7 +1004,7 @@ export function SellerDashboard({
                     {tx.montoUSD.toFixed(2)} USDT
                     {currency === 'COP' && (
                       <span className="ml-1.5 text-[11px] font-normal text-slate-400">
-                        ({formatMoney(fromUSD(tx.montoUSD, 'COP', config.tasaCOP), 'COP')})
+                        ({formatMoney(fromUSD(tx.montoUSD, 'COP', safeTasaCOP), 'COP')})
                       </span>
                     )}
                   </div>

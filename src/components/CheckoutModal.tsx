@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  runTransaction,
+  serverTimestamp,
+  where,
+} from 'firebase/firestore';
 import {
   Check,
   CheckCircle2,
@@ -9,6 +19,7 @@ import {
   QrCode,
   RefreshCw,
   ShieldCheck,
+  Star,
   Upload,
   X,
 } from 'lucide-react';
@@ -20,6 +31,7 @@ import type {
   MetodoPago,
   Moneda,
   Oferta,
+  Resena,
   Usuario,
 } from '../types';
 import { calculateEscrowBreakdown, formatMoney, fromUSD } from '../utils/currency';
@@ -77,14 +89,15 @@ export function CheckoutModal({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // NOWPayments live state
+  // NOWPayments live state & seller reviews
   const [activeAutoOrder, setActiveAutoOrder] = useState<ActiveAutoOrder | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
+  const [sellerReviews, setSellerReviews] = useState<Resena[]>([]);
   const confirmingOrderRef = useRef(false);
 
-  const isAutoMode = (config.paymentMode || 'automatic') === 'automatic';
-  const activeApiKey = (config.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey).trim();
-  const activeNetwork = (config.preferredNetwork || 'usdtbsc').trim().toLowerCase();
+  const isAutoMode = (config?.paymentMode || 'automatic') === 'automatic';
+  const activeApiKey = (config?.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey).trim();
+  const activeNetwork = (config?.preferredNetwork || 'usdtbsc').trim().toLowerCase();
 
   useEffect(() => {
     if (oferta) {
@@ -97,7 +110,26 @@ export function CheckoutModal({
       setErrorMsg('');
       setActiveAutoOrder(null);
       setCheckingStatus(false);
+      setSellerReviews([]);
       confirmingOrderRef.current = false;
+
+      if (oferta.vendedorId) {
+        void getDocs(
+          query(
+            collection(db, 'resenas'),
+            where('vendedorId', '==', oferta.vendedorId),
+            limit(3)
+          )
+        )
+          .then((snap) => {
+            setSellerReviews(
+              snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Resena, 'id'>) }))
+            );
+          })
+          .catch(() => {
+            setSellerReviews([]);
+          });
+      }
     }
   }, [oferta]);
 
@@ -205,7 +237,9 @@ export function CheckoutModal({
 
   if (!oferta || !breakdown) return null;
 
-  const hasNequi = Boolean(paymentConfig.nequiNumero && paymentConfig.nequiNumero.trim().length >= 7);
+  const hasNequi = Boolean(
+    paymentConfig?.nequiNumero && paymentConfig.nequiNumero.trim().length >= 7
+  );
 
   const handleCopy = async (text: string, key: 'binance' | 'nequi' | 'np_addr' | 'np_amt') => {
     try {
@@ -643,10 +677,40 @@ export function CheckoutModal({
               </div>
               <div className="text-right">
                 <div className="text-xl font-bold text-white font-mono-tabular">
-                  {formatMoney(fromUSD(breakdown.totalPagadoUSD, currency, config.tasaCOP), currency)}
+                  {formatMoney(
+                    fromUSD(breakdown.totalPagadoUSD, currency, config?.tasaCOP ?? 4200),
+                    currency
+                  )}
                 </div>
               </div>
             </div>
+
+            {sellerReviews.length > 0 && (
+              <div className="rounded-xl bg-[#090D12] border border-white/10 p-3.5 space-y-2">
+                <div className="text-[11px] font-semibold text-slate-300">
+                  Últimas reseñas del vendedor
+                </div>
+                <div className="space-y-2">
+                  {sellerReviews.map((rev) => (
+                    <div
+                      key={rev.id}
+                      className="text-xs border-t border-white/5 pt-2 first:border-t-0 first:pt-0"
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-slate-200">{rev.compradorNombre}</span>
+                        <span className="inline-flex items-center gap-0.5 text-[#F0B90B] font-mono-tabular">
+                          <Star className="w-3 h-3 fill-[#F0B90B]" />
+                          {Number(rev.estrellas ?? 5)}
+                        </span>
+                      </div>
+                      <p className="text-slate-400 text-[11px] line-clamp-2 mt-0.5">
+                        {rev.comentario}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {isAutoMode ? (
               <div className="space-y-4">

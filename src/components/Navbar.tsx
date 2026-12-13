@@ -11,6 +11,7 @@ interface NavbarProps {
   currency: Moneda;
   onChangeCurrency: (currency: Moneda) => void;
   usuario: Usuario | null;
+  isAdmin?: boolean;
   onOpenAuth: () => void;
   onSignOut: () => void;
   activeOrdersCount: number;
@@ -22,11 +23,13 @@ export function Navbar({
   currency,
   onChangeCurrency,
   usuario,
+  isAdmin,
   onOpenAuth,
   onSignOut,
   activeOrdersCount,
 }: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const canSeeAdmin = Boolean(isAdmin ?? usuario?.rol === 'superadmin');
 
   const navItems: { id: ActiveTab; label: string; visible: boolean }[] = [
     { id: 'catalogo', label: 'Catálogo', visible: true },
@@ -36,7 +39,7 @@ export function Navbar({
       visible: Boolean(usuario),
     },
     { id: 'vendedor', label: 'Vender', visible: true },
-    { id: 'admin', label: 'SuperAdmin', visible: usuario?.rol === 'superadmin' },
+    { id: 'admin', label: 'SuperAdmin', visible: canSeeAdmin },
   ];
 
   return (
@@ -116,11 +119,13 @@ export function Navbar({
             <div className="hidden sm:flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => onSelectTab(usuario.rol === 'superadmin' ? 'admin' : 'vendedor')}
+                onClick={() => onSelectTab(canSeeAdmin ? 'admin' : 'vendedor')}
                 className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#111722] border border-white/10 text-xs text-slate-200 hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {usuario.verificado && <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />}
-                <span className="max-w-[110px] truncate font-medium">{usuario.displayName}</span>
+                <span className="max-w-[110px] truncate font-medium">
+                  {usuario.displayName || 'Usuario'}
+                </span>
               </button>
               <button
                 type="button"

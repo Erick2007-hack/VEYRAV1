@@ -20,7 +20,17 @@ export function OrdersView({
 }: OrdersViewProps) {
   const [filter, setFilter] = useState<'todas' | 'activas' | 'disputa' | 'completadas'>('todas');
 
-  const filtered = ordenes.filter((o) => {
+  const safeOrders = Array.isArray(ordenes) ? ordenes : [];
+  const activeCount = safeOrders.filter(
+    (o) =>
+      o.estado === 'verificando_pago' ||
+      o.estado === 'pagado_retenido' ||
+      o.estado === 'entregado_por_vendedor'
+  ).length;
+  const disputeCount = safeOrders.filter((o) => o.estado === 'en_disputa').length;
+  const completedCount = safeOrders.filter((o) => o.estado === 'completado').length;
+
+  const filtered = safeOrders.filter((o) => {
     if (filter === 'activas') {
       return (
         o.estado === 'verificando_pago' ||
@@ -35,7 +45,7 @@ export function OrdersView({
     return true;
   });
 
-  const statusLabel = (estado: Orden['estado']) => {
+  const statusLabel = (estado?: Orden['estado']) => {
     switch (estado) {
       case 'verificando_pago':
         return 'Verificando Pago';
@@ -51,6 +61,8 @@ export function OrdersView({
         return 'Reembolsado';
       case 'pago_rechazado':
         return 'Pago Rechazado';
+      default:
+        return estado || 'En proceso';
     }
   };
 
@@ -64,13 +76,13 @@ export function OrdersView({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-[#111722] border border-white/10 rounded-lg self-start">
+        <div className="flex items-center gap-1 p-1 bg-[#111722] border border-white/10 rounded-lg self-start overflow-x-auto max-w-full">
           {(
             [
-              { id: 'todas', label: 'Todas' },
-              { id: 'activas', label: 'Activas' },
-              { id: 'disputa', label: 'En Disputa' },
-              { id: 'completadas', label: 'Finalizadas' },
+              { id: 'todas', label: `Todas (${safeOrders.length})` },
+              { id: 'activas', label: `Activas (${activeCount})` },
+              { id: 'disputa', label: `En Disputa (${disputeCount})` },
+              { id: 'completadas', label: `Finalizadas` },
             ] as const
           ).map((tab) => (
             <button
@@ -86,6 +98,28 @@ export function OrdersView({
               {tab.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Summary KPI Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-[#111722] border border-white/10 rounded-xl p-4">
+          <div className="text-xs text-slate-400">En Garantía / Activas</div>
+          <div className="text-2xl font-bold text-[#F0B90B] font-mono-tabular mt-1">
+            {activeCount}
+          </div>
+        </div>
+        <div className="bg-[#111722] border border-white/10 rounded-xl p-4">
+          <div className="text-xs text-slate-400">En Disputa</div>
+          <div className="text-2xl font-bold text-rose-400 font-mono-tabular mt-1">
+            {disputeCount}
+          </div>
+        </div>
+        <div className="bg-[#111722] border border-white/10 rounded-xl p-4">
+          <div className="text-xs text-slate-400">Completadas</div>
+          <div className="text-2xl font-bold text-emerald-400 font-mono-tabular mt-1">
+            {completedCount}
+          </div>
         </div>
       </div>
 
@@ -111,18 +145,22 @@ export function OrdersView({
             </thead>
             <tbody className="divide-y divide-white/5">
               {filtered.map((ord) => {
-                const isSeller = ord.vendedorId === usuario.uid;
-                const displayUSD = isSeller ? ord.montoNetoVendedorUSD : ord.totalPagadoUSD;
+                const isSeller = ord.vendedorId === usuario?.uid;
+                const displayUSD = Number(
+                  isSeller ? ord.montoNetoVendedorUSD ?? 0 : ord.totalPagadoUSD ?? 0
+                ) || 0;
                 return (
                   <tr key={ord.id} className="hover:bg-white/[0.02]">
                     <td className="py-3.5 px-4">
-                      <div className="font-medium text-white">{ord.ofertaTitulo}</div>
+                      <div className="font-medium text-white">{ord.ofertaTitulo || 'Orden'}</div>
                       <div className="text-xs text-slate-400">
-                        {ord.juegoNombre} · #{ord.id.slice(-8)}
+                        {ord.juegoNombre || 'Juego'} · #{ord.id.slice(-8)}
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-300">
-                      {isSeller ? `Vendedor (a ${ord.compradorNombre})` : `Comprador (de ${ord.vendedorNombre})`}
+                      {isSeller
+                        ? `Vendedor (a ${ord.compradorNombre || 'Comprador'})`
+                        : `Comprador (de ${ord.vendedorNombre || 'Vendedor'})`}
                     </td>
                     <td className="py-3.5 px-4 text-xs">
                       <span
@@ -141,7 +179,7 @@ export function OrdersView({
                       <div>{displayUSD.toFixed(2)} USDT</div>
                       {currency === 'COP' && (
                         <div className="text-[11px] text-slate-400 font-normal">
-                          {formatMoney(fromUSD(displayUSD, 'COP', config.tasaCOP), 'COP')}
+                          {formatMoney(fromUSD(displayUSD, 'COP', config?.tasaCOP ?? 4200), 'COP')}
                         </div>
                       )}
                     </td>
