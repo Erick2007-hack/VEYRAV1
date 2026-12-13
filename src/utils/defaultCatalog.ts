@@ -7,7 +7,7 @@ export const DEFAULT_CONFIG: ConfiguracionGeneral = {
   comisionCompradorPct: 2,
   comisionVendedorPct: 3,
   sandboxMode: false,
-  nowpaymentsApiKey: 'TPHEKCM-33C4GT7-M996A27-PQDKD88',
+  nowpaymentsApiKey: '',
   preferredNetwork: 'usdtbsc',
   paymentMode: 'automatic',
   autoWithdrawEnabled: true,

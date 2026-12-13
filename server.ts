@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response } from 'express';
+import nowpaymentsHandler from './api/nowpayments.js';
 import payoutHandler from './api/payout.js';
 
 dotenv.config();
@@ -59,12 +60,18 @@ async function startServer() {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
+      nowpaymentsApiConfigured: Boolean((process.env.NOWPAYMENTS_API_KEY || '').trim()),
       nowpaymentsPayoutConfigured: Boolean(
         process.env.NOWPAYMENTS_API_KEY &&
           process.env.NOWPAYMENTS_EMAIL &&
           process.env.NOWPAYMENTS_PASSWORD
       ),
     });
+  });
+
+  // Automated NOWPayments Direct Deposit & Status Polling Proxy
+  app.all('/api/nowpayments', (req: Request, res: Response) => {
+    void nowpaymentsHandler(req, res);
   });
 
   // Automated NOWPayments BEP20 Payout (mirrors Vercel Serverless /api/payout.js)

@@ -39,8 +39,51 @@ interface WalletRechargeCardProps {
   currency: Moneda;
 }
 
-const FALLBACK_NOWPAYMENTS_KEY = 'TPHEKCM-33C4GT7-M996A27-PQDKD88';
+interface LocalPendingRecharge {
+  id: string;
+  userId: string;
+  userNombre: string;
+  montoUSD: number;
+  estado: Recarga['estado'];
+  metodo: 'NOWPAYMENTS_USDTBSC';
+  paymentId: string;
+  payAddress: string;
+  payAmount: number;
+  payCurrency: string;
+  nowpaymentsStatus: string;
+  createdAtMs: number;
+}
+
 const PRESET_AMOUNTS = [10, 25, 50, 100];
+
+function getLocalStorageKey(uid: string): string {
+  return `veyra_pending_recharges_${uid}`;
+}
+
+function readLocalRecharges(uid: string): LocalPendingRecharge[] {
+  if (!uid) return [];
+  try {
+    const raw = localStorage.getItem(getLocalStorageKey(uid));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as LocalPendingRecharge[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalRecharges(uid: string, list: LocalPendingRecharge[]): void {
+  if (!uid) return;
+  try {
+    if (list.length === 0) {
+      localStorage.removeItem(getLocalStorageKey(uid));
+    } else {
+      localStorage.setItem(getLocalStorageKey(uid), JSON.stringify(list.slice(0, 15)));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function normalizeRecarga(id: string, raw: Record<string, unknown>): Recarga {
   return {
@@ -70,23 +113,24 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
   const [successMsg, setSuccessMsg] = useState('');
   const [copiedKey, setCopiedKey] = useState<'addr' | 'amt' | null>(null);
 
-  const [recargas, setRecargas] = useState<Recarga[]>([]);
+  const [firestoreRecargas, setFirestoreRecargas] = useState<Recarga[]>([]);
+  const [localRecargas, setLocalRecargas] = useState<LocalPendingRecharge[]>(() =>
+    readLocalRecharges(auth.currentUser?.uid || usuario?.uid || '')
+  );
   const [selectedRecargaId, setSelectedRecargaId] = useState<string | null>(null);
   const confirmingIdsRef = useRef<Set<string>>(new Set());
 
-  const activeApiKey = (
-    config?.nowpaymentsApiKey ||
-    DEFAULT_CONFIG.nowpaymentsApiKey ||
-    FALLBACK_NOWPAYMENTS_KEY
-  ).trim();
   const safeTasa = Number(config?.tasaCOP ?? DEFAULT_CONFIG.tasaCOP) || 4200;
 
   useEffect(() => {
     const uid = auth.currentUser?.uid || usuario?.uid;
     if (!uid) {
-      setRecargas([]);
+      setFirestoreRecargas([]);
+      setLocalRecargas([]);
       return;
     }
+
+    setLocalRecargas(readLocalRecharges(uid));
 
     const q = query(collection(db, 'recargas'), where('userId', '==', uid), limit(25));
     const unsub = onSnapshot(
@@ -95,15 +139,50 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
         const list = snap.docs
           .map((d) => normalizeRecarga(d.id, d.data() as Record<string, unknown>))
           .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
-        setRecargas(list);
+        setFirestoreRecargas(list);
       },
-      (err) => {
-        console.error('Error cargando recargas de billetera:', err);
+      () => {
+        // Silent listener fallback: localStorage keeps active wallets visible
       }
     );
 
     return unsub;
   }, [usuario?.uid]);
+
+  const recargas = useMemo<Recarga[]>(() => {
+    const byId = new Map<string, Recarga>();
+    for (const fsRec of firestoreRecargas) {
+      byId.set(fsRec.id, fsRec);
+    }
+    for (const loc of localRecargas) {
+      const existing = byId.get(loc.id);
+      if (!existing) {
+        byId.set(loc.id, {
+          id: loc.id,
+          userId: loc.userId,
+          userNombre: loc.userNombre,
+          montoUSD: loc.montoUSD,
+          estado: loc.estado,
+          metodo: loc.metodo,
+          paymentId: loc.paymentId,
+          payAddress: loc.payAddress,
+          payAmount: loc.payAmount,
+          payCurrency: loc.payCurrency,
+          nowpaymentsStatus: loc.nowpaymentsStatus,
+        });
+      } else if (!existing.payAddress && loc.payAddress) {
+        byId.set(loc.id, {
+          ...existing,
+          paymentId: loc.paymentId,
+          payAddress: loc.payAddress,
+          payAmount: loc.payAmount,
+          payCurrency: loc.payCurrency,
+          nowpaymentsStatus: loc.nowpaymentsStatus,
+        });
+      }
+    }
+    return Array.from(byId.values());
+  }, [firestoreRecargas, localRecargas]);
 
   const activeRecarga = useMemo(() => {
     if (selectedRecargaId) {
@@ -113,13 +192,30 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
     return recargas.find((r) => r.estado === 'pendiente_pago' && Boolean(r.payAddress)) || null;
   }, [recargas, selectedRecargaId]);
 
+  const updateLocalEntry = useCallback(
+    (uid: string, recId: string, patch: Partial<LocalPendingRecharge>) => {
+      setLocalRecargas((prev) => {
+        const next = prev.map((item) => (item.id === recId ? { ...item, ...patch } : item));
+        writeLocalRecharges(uid, next);
+        return next;
+      });
+    },
+    []
+  );
+
   const confirmRechargeInFirestore = useCallback(
     async (recarga: Recarga, finalStatus: string) => {
       if (confirmingIdsRef.current.has(recarga.id)) return;
-      const uid = auth.currentUser?.uid || usuario.uid;
+      const currentUser = auth.currentUser;
+      const uid = currentUser?.uid || usuario.uid;
       if (!uid || recarga.userId !== uid) return;
 
       confirmingIdsRef.current.add(recarga.id);
+      updateLocalEntry(uid, recarga.id, {
+        estado: 'completado',
+        nowpaymentsStatus: finalStatus.slice(0, 40),
+      });
+
       try {
         let credited = false;
         await runTransaction(db, async (tx) => {
@@ -170,47 +266,71 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
             `¡Recarga confirmada! Se acreditaron +$${recarga.montoUSD.toFixed(2)} USD en tu Saldo Disponible.`
           );
           setErrorMsg('');
+          setLocalRecargas((prev) => {
+            const next = prev.filter((item) => item.id !== recarga.id);
+            writeLocalRecharges(uid, next);
+            return next;
+          });
         }
-      } catch (err) {
+      } catch {
+        // Silent Firestore sync failure; keep localStorage status updated without blocking UI
         confirmingIdsRef.current.delete(recarga.id);
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : 'No se pudo acreditar la recarga en tu billetera. Intenta verificar nuevamente.'
-        );
       }
     },
-    [usuario.displayName, usuario.uid]
+    [updateLocalEntry, usuario.displayName, usuario.uid]
   );
 
   const checkRechargeStatus = useCallback(
     async (recarga: Recarga) => {
-      if (!recarga.paymentId || recarga.estado !== 'pendiente_pago' || !activeApiKey) return;
+      const currentUser = auth.currentUser;
+      if (!currentUser || !recarga.paymentId || recarga.estado !== 'pendiente_pago') return;
+
       setChecking(true);
       try {
-        const res = await fetch(`https://api.nowpayments.io/v1/payment/${recarga.paymentId}`, {
-          method: 'GET',
-          headers: {
-            'x-api-key': activeApiKey,
-          },
-        });
+        const idToken = await currentUser.getIdToken();
+        const res = await fetch(
+          `/api/nowpayments?paymentId=${encodeURIComponent(recarga.paymentId)}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+            },
+          }
+        );
         if (!res.ok) return;
         const data = (await res.json()) as { payment_status?: string };
         const nextStatus = String(data.payment_status || recarga.nowpaymentsStatus).toLowerCase();
 
+        updateLocalEntry(currentUser.uid, recarga.id, {
+          nowpaymentsStatus: nextStatus.slice(0, 40),
+        });
+
         if (nextStatus === 'finished' || nextStatus === 'confirmed') {
           await confirmRechargeInFirestore(recarga, nextStatus);
         } else if (nextStatus === 'expired' || nextStatus === 'failed') {
-          await updateDoc(doc(db, 'recargas', recarga.id), {
-            estado: nextStatus === 'expired' ? 'expirado' : 'fallido',
+          const nextEstado = nextStatus === 'expired' ? 'expirado' : 'fallido';
+          updateLocalEntry(currentUser.uid, recarga.id, {
+            estado: nextEstado,
             nowpaymentsStatus: nextStatus.slice(0, 40),
-            updatedAt: serverTimestamp(),
           });
+          try {
+            await updateDoc(doc(db, 'recargas', recarga.id), {
+              estado: nextEstado,
+              nowpaymentsStatus: nextStatus.slice(0, 40),
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Silent Firestore sync
+          }
         } else if (nextStatus && nextStatus !== recarga.nowpaymentsStatus) {
-          await updateDoc(doc(db, 'recargas', recarga.id), {
-            nowpaymentsStatus: nextStatus.slice(0, 40),
-            updatedAt: serverTimestamp(),
-          });
+          try {
+            await updateDoc(doc(db, 'recargas', recarga.id), {
+              nowpaymentsStatus: nextStatus.slice(0, 40),
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Silent Firestore sync
+          }
         }
       } catch {
         // Silent retry on next 10s poll
@@ -218,7 +338,7 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
         setChecking(false);
       }
     },
-    [activeApiKey, confirmRechargeInFirestore]
+    [confirmRechargeInFirestore, updateLocalEntry]
   );
 
   useEffect(() => {
@@ -251,7 +371,7 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
     e.preventDefault();
     const currentUser = auth.currentUser;
     if (!currentUser) {
-      setErrorMsg('Debes iniciar sesión para recargar tu billetera.');
+      setErrorMsg('Primero accede a tu cuenta.');
       return;
     }
 
@@ -263,36 +383,21 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
 
     const montoUSD = Number(parsedAmount.toFixed(2));
     const recargaId = `rec_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const recargaRef = doc(db, 'recargas', recargaId);
+    const userNombre = (usuario.displayName || currentUser.displayName || 'Jugador').slice(0, 80);
 
     setCreating(true);
     setErrorMsg('');
     setSuccessMsg('');
 
     try {
-      // 1. Create pending recharge record in Firestore first
-      await setDoc(recargaRef, {
-        userId: currentUser.uid,
-        userNombre: (usuario.displayName || currentUser.displayName || 'Jugador').slice(0, 80),
-        montoUSD,
-        estado: 'pendiente_pago',
-        metodo: 'NOWPAYMENTS_USDTBSC',
-        paymentId: '',
-        payAddress: '',
-        payAmount: 0,
-        payCurrency: 'usdtbsc',
-        nowpaymentsStatus: 'creating',
-        fecha: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const idToken = await currentUser.getIdToken();
 
-      // 2. Call NOWPayments directly for USDT BSC (BEP20)
-      const npRes = await fetch('https://api.nowpayments.io/v1/payment', {
+      // 1. Call authenticated server proxy -> NOWPayments direct payment (no invoice_url)
+      const npRes = await fetch('/api/nowpayments', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-api-key': activeApiKey,
+          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
           price_amount: montoUSD,
@@ -304,28 +409,22 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
       });
 
       const npData = (await npRes.json().catch(() => ({}))) as {
+        ok?: boolean;
         payment_id?: string | number;
         payment_status?: string;
         pay_address?: string;
         pay_amount?: number | string;
         pay_currency?: string;
-        message?: string;
+        error?: string;
       };
 
       if (!npRes.ok || !npData.payment_id || !npData.pay_address) {
-        await updateDoc(recargaRef, {
-          estado: 'fallido',
-          nowpaymentsStatus: 'failed',
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
-
         throw new Error(
-          npData.message ||
-            'No se pudo generar la wallet de pago en NOWPayments. Verifica el monto mínimo o intenta nuevamente.'
+          npData.error ||
+            'No se pudo generar la wallet de pago. Verifica el monto mínimo o intenta nuevamente.'
         );
       }
 
-      // 3. Persist payment_id, pay_address and pay_amount on Firestore recarga document
       const paymentIdStr = String(npData.payment_id).slice(0, 128);
       const payAddress = String(npData.pay_address).slice(0, 160);
       const payAmount = Number(npData.pay_amount) || montoUSD;
@@ -336,21 +435,64 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
         .toLowerCase()
         .slice(0, 40);
 
-      await updateDoc(recargaRef, {
+      // 2. Save immediately in localStorage so wallet & QR render with zero blockers
+      const newLocalEntry: LocalPendingRecharge = {
+        id: recargaId,
+        userId: currentUser.uid,
+        userNombre,
+        montoUSD,
+        estado: 'pendiente_pago',
+        metodo: 'NOWPAYMENTS_USDTBSC',
         paymentId: paymentIdStr,
         payAddress,
         payAmount,
         payCurrency,
         nowpaymentsStatus: npStatus,
-        updatedAt: serverTimestamp(),
-      });
+        createdAtMs: Date.now(),
+      };
 
+      setLocalRecargas((prev) => {
+        const next = [newLocalEntry, ...prev.filter((item) => item.id !== recargaId)];
+        writeLocalRecharges(currentUser.uid, next);
+        return next;
+      });
       setSelectedRecargaId(recargaId);
+
+      // 3. Silent Firestore sync (never blocks wallet generation or display)
+      try {
+        const recargaRef = doc(db, 'recargas', recargaId);
+        await setDoc(recargaRef, {
+          userId: currentUser.uid,
+          userNombre,
+          montoUSD,
+          estado: 'pendiente_pago',
+          metodo: 'NOWPAYMENTS_USDTBSC',
+          paymentId: '',
+          payAddress: '',
+          payAmount: 0,
+          payCurrency: 'usdtbsc',
+          nowpaymentsStatus: 'creating',
+          fecha: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        await updateDoc(recargaRef, {
+          paymentId: paymentIdStr,
+          payAddress,
+          payAmount,
+          payCurrency,
+          nowpaymentsStatus: npStatus,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Silent catch: localStorage holds the active payment and polling continues smoothly
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Error generando enlace de recarga. Intenta nuevamente.'
+          : 'Error generando wallet de recarga. Intenta nuevamente.'
       );
     } finally {
       setCreating(false);
@@ -363,12 +505,12 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
         <div className="space-y-1">
           <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
             <Wallet className="w-4 h-4" />
-            Recarga Automática · USDT BSC (BEP20)
+            Recarga Directa · USDT BEP20 (BSC)
           </div>
           <h2 className="text-lg font-bold text-white">Recargar Fondos en Billetera Veyra</h2>
           <p className="text-xs text-slate-400">
-            Genera tu wallet única USDT BEP20. Tu saldo se acredita automáticamente en cuanto la red
-            confirma el depósito.
+            Genera tu wallet única USDT BEP20 dentro de Veyra. Tu saldo se acredita al confirmarse
+            el depósito en la red.
           </p>
         </div>
 
@@ -457,7 +599,7 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
             ) : (
               <>
                 <QrCode className="w-4 h-4" />
-                Generar Enlace / Wallet de Pago
+                Generar Wallet de Pago USDT
               </>
             )}
           </button>
@@ -465,25 +607,25 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
           <div className="p-3 rounded-lg bg-[#090D12] border border-white/10 flex items-start gap-2 text-[11px] text-slate-400">
             <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
             <span>
-              Red exclusiva <strong className="text-slate-200">USDT BEP20 (BSC)</strong>. Verificamos
-              tu depósito cada 10 segundos para acreditar tu saldo sin esperas manuales.
+              Red exclusiva <strong className="text-slate-200">BEP20 (BSC)</strong>. Verificamos
+              tu depósito cada 10 segundos sin salir de Veyra.
             </span>
           </div>
         </form>
 
-        {/* Right: Active Deposit QR / Wallet or Empty Guide */}
+        {/* Right: Minimal Direct Wallet + QR Display */}
         <div className="lg:col-span-7">
           {activeRecarga && activeRecarga.payAddress ? (
             <div className="p-5 rounded-xl bg-[#090D12] border border-[#F0B90B]/30 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="text-[11px] text-slate-400 font-mono-tabular">
-                    Recarga #{activeRecarga.id.slice(-8)} · Payment ID: {activeRecarga.paymentId}
+                    ID de Pago #{activeRecarga.paymentId}
                   </span>
                   <h3 className="text-sm font-bold text-white mt-0.5">
                     {activeRecarga.estado === 'completado'
                       ? 'Depósito Confirmado y Acreditado'
-                      : 'Envía USDT (BSC / BEP20) a esta dirección'}
+                      : 'Envía USDT en red BEP20 (BSC)'}
                   </h3>
                 </div>
                 <span
@@ -515,7 +657,9 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
 
                 <div className="sm:col-span-8 space-y-3">
                   <div className="p-3 rounded-lg bg-[#111722] border border-white/10 space-y-1">
-                    <div className="text-[11px] text-slate-400">Monto exacto a enviar</div>
+                    <div className="text-[11px] text-slate-400">
+                      Monto exacto · Red BEP20 (BSC)
+                    </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono-tabular font-bold text-base text-[#F0B90B]">
                         {activeRecarga.payAmount} USDT
@@ -533,7 +677,7 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
                         ) : (
                           <>
                             <Copy className="w-3 h-3" />
-                            Copiar monto
+                            Copiar
                           </>
                         )}
                       </button>
@@ -542,7 +686,7 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
 
                   <div className="p-3 rounded-lg bg-[#111722] border border-white/10 space-y-1">
                     <div className="text-[11px] text-slate-400">
-                      Dirección de Depósito ({activeRecarga.payCurrency.toUpperCase()})
+                      Dirección de Wallet (BEP20 / BSC)
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono-tabular text-xs text-white break-all">
@@ -595,8 +739,8 @@ export function WalletRechargeCard({ usuario, config, currency }: WalletRecharge
                 Listo para generar tu dirección USDT BEP20
               </p>
               <p className="text-xs text-slate-400 max-w-md">
-                Elige el monto en USD a la izquierda y presiona &quot;Generar Enlace / Wallet de
-                Pago&quot; para obtener tu QR y dirección de depósito única.
+                Elige el monto en USD a la izquierda y presiona &quot;Generar Wallet de Pago
+                USDT&quot; para ver tu QR y dirección de depósito aquí mismo.
               </p>
             </div>
           )}

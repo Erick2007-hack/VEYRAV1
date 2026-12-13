@@ -154,9 +154,6 @@ export function AdminDashboard({
     String(config?.comisionVendedorPct ?? DEFAULT_CONFIG.comisionVendedorPct)
   );
   const [sandboxMode, setSandboxMode] = useState(Boolean(config?.sandboxMode));
-  const [nowpaymentsApiKey, setNowpaymentsApiKey] = useState(
-    config?.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey
-  );
   const [preferredNetwork, setPreferredNetwork] = useState(
     config?.preferredNetwork || DEFAULT_CONFIG.preferredNetwork
   );
@@ -240,7 +237,6 @@ export function AdminDashboard({
       String(config?.comisionVendedorPct ?? DEFAULT_CONFIG.comisionVendedorPct)
     );
     setSandboxMode(Boolean(config?.sandboxMode));
-    setNowpaymentsApiKey(config?.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey);
     setPreferredNetwork(config?.preferredNetwork || DEFAULT_CONFIG.preferredNetwork);
     setPaymentMode(config?.paymentMode || 'automatic');
     setAutoWithdrawEnabled(config?.autoWithdrawEnabled ?? true);
@@ -542,7 +538,7 @@ export function AdminDashboard({
           comisionCompradorPct: Number(comisionCompradorPct) || 2,
           comisionVendedorPct: Number(comisionVendedorPct) || 3,
           sandboxMode,
-          nowpaymentsApiKey: nowpaymentsApiKey.trim() || DEFAULT_CONFIG.nowpaymentsApiKey,
+          nowpaymentsApiKey: '',
           preferredNetwork: preferredNetwork.trim().toLowerCase() || 'usdtbsc',
           paymentMode,
           autoWithdrawEnabled,
@@ -600,7 +596,7 @@ export function AdminDashboard({
         comisionCompradorPct: Number(comisionCompradorPct) || 0,
         comisionVendedorPct: Number(comisionVendedorPct) || 0,
         sandboxMode,
-        nowpaymentsApiKey: nowpaymentsApiKey.trim() || DEFAULT_CONFIG.nowpaymentsApiKey,
+        nowpaymentsApiKey: '',
         preferredNetwork: preferredNetwork.trim().toLowerCase() || 'usdtbsc',
         paymentMode,
         autoWithdrawEnabled,
@@ -2308,18 +2304,10 @@ export function AdminDashboard({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">
-                NOWPayments API Key (x-api-key)
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={160}
-                value={nowpaymentsApiKey}
-                onChange={(e) => setNowpaymentsApiKey(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-[#F0B90B] font-mono-tabular focus:outline-none focus:border-emerald-500"
-              />
+            <div className="p-3 rounded-lg bg-[#090D12] border border-white/10 text-[11px] text-slate-400">
+              Las credenciales de NOWPayments se protegen exclusivamente en el servidor mediante la
+              variable de entorno <span className="font-mono-tabular text-slate-200">NOWPAYMENTS_API_KEY</span>{' '}
+              (nunca se exponen en el navegador ni en la base de datos pública).
             </div>
 
             <div className="p-4 rounded-lg bg-[#090D12] border border-white/10 space-y-3">

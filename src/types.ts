@@ -61,7 +61,7 @@ export interface ConfiguracionGeneral {
   comisionCompradorPct: number;
   comisionVendedorPct: number;
   sandboxMode: boolean;
-  nowpaymentsApiKey: string;
+  nowpaymentsApiKey?: string;
   preferredNetwork: string;
   paymentMode: 'automatic' | 'manual';
   autoWithdrawEnabled: boolean;

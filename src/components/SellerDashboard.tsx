@@ -33,7 +33,7 @@ import {
   Wallet,
   Zap,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   CategoriaOferta,
   ConfiguracionGeneral,
@@ -661,9 +661,13 @@ export function SellerDashboard({
 
       if (shouldAutoPayout) {
         try {
+          const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : '';
           const payoutRes = await fetch('/api/payout', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+            },
             body: JSON.stringify({
               address: destino,
               amount: Number(withdrawalPreview.netUSD.toFixed(2)),

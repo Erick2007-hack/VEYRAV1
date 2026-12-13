@@ -1,3 +1,5 @@
+import { verifyFirebaseIdToken } from './_firebaseAuth.js';
+
 const BEP20_ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
 const ALLOWED_PAYOUT_CURRENCIES = new Set(['usdtbsc', 'usdttrc20', 'usdtsol', 'usdtmatic']);
 
@@ -20,6 +22,15 @@ export default async function handler(req, res) {
       ok: false,
       fallbackStatus: 'pendiente_revision',
       error: 'Método no permitido. Usa POST.',
+    });
+  }
+
+  const decodedUser = await verifyFirebaseIdToken(req);
+  if (!decodedUser) {
+    return res.status(401).json({
+      ok: false,
+      fallbackStatus: 'pendiente_revision',
+      error: 'Primero accede a tu cuenta.',
     });
   }
 

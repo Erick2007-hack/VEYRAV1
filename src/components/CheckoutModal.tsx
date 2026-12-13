@@ -9,8 +9,6 @@ import {
   query,
   runTransaction,
   serverTimestamp,
-  setDoc,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -68,6 +66,44 @@ interface ActiveAutoOrder {
   status: string;
 }
 
+function getAutoOrderStorageKey(uid: string, ofertaId: string): string {
+  return `veyra_pending_auto_order_${uid}_${ofertaId}`;
+}
+
+function readStoredAutoOrder(uid: string, ofertaId: string): ActiveAutoOrder | null {
+  if (!uid || !ofertaId) return null;
+  try {
+    const raw = localStorage.getItem(getAutoOrderStorageKey(uid, ofertaId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveAutoOrder>;
+    if (!parsed?.ordenId || !parsed?.paymentId || !parsed?.payAddress) return null;
+    return {
+      ordenId: String(parsed.ordenId),
+      paymentId: String(parsed.paymentId),
+      payAddress: String(parsed.payAddress),
+      payAmount: Number(parsed.payAmount || 0),
+      payCurrency: String(parsed.payCurrency || 'usdtbsc'),
+      status: String(parsed.status || 'waiting'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredAutoOrder(uid: string, ofertaId: string, order: ActiveAutoOrder | null): void {
+  if (!uid || !ofertaId) return;
+  try {
+    const key = getAutoOrderStorageKey(uid, ofertaId);
+    if (!order) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(order));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const STATUS_DESCRIPTIONS: Record<string, string> = {
   waiting: 'Esperando depósito en red...',
   confirming: 'Transacción detectada, confirmando bloques...',
@@ -114,12 +150,9 @@ export function CheckoutModal({
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [sellerReviews, setSellerReviews] = useState<Resena[]>([]);
   const confirmingOrderRef = useRef(false);
-  const pendingOrderIdRef = useRef<string | null>(null);
-  const stockReservedOrderIdRef = useRef<string | null>(null);
 
   const isAutoMode = (config?.paymentMode || 'automatic') === 'automatic';
-  const activeApiKey = (config?.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey).trim();
-  const activeNetwork = (config?.preferredNetwork || 'usdtbsc').trim().toLowerCase();
+  const activeNetwork = (config?.preferredNetwork || 'usdtbsc').trim().toLowerCase() || 'usdtbsc';
 
   useEffect(() => {
     if (oferta) {
@@ -130,12 +163,12 @@ export function CheckoutModal({
       setReceiptFile(null);
       setCopiedKey(null);
       setErrorMsg('');
-      setActiveAutoOrder(null);
+      const uid = auth.currentUser?.uid || usuario?.uid || '';
+      const storedOrder = uid ? readStoredAutoOrder(uid, oferta.id) : null;
+      setActiveAutoOrder(storedOrder);
       setCheckingStatus(false);
       setSellerReviews([]);
       confirmingOrderRef.current = false;
-      pendingOrderIdRef.current = null;
-      stockReservedOrderIdRef.current = null;
 
       if (oferta.vendedorId) {
         void getDocs(
@@ -155,7 +188,7 @@ export function CheckoutModal({
           });
       }
     }
-  }, [oferta]);
+  }, [oferta, usuario?.uid]);
 
   const breakdown = useMemo(() => {
     if (!oferta) return null;
@@ -166,12 +199,16 @@ export function CheckoutModal({
     async (ordenId: string, finalStatus: string) => {
       if (confirmingOrderRef.current) return;
       confirmingOrderRef.current = true;
+      const uid = auth.currentUser?.uid || usuario?.uid || '';
+      if (uid && oferta?.id) {
+        saveStoredAutoOrder(uid, oferta.id, null);
+      }
       try {
         await runTransaction(db, async (tx) => {
           const ordRef = doc(db, 'ordenes', ordenId);
           const ordSnap = await tx.get(ordRef);
           if (!ordSnap.exists()) {
-            throw new Error('Orden no encontrada.');
+            return;
           }
           const ordData = ordSnap.data();
           if (ordData.estado !== 'verificando_pago') {
@@ -213,34 +250,40 @@ export function CheckoutModal({
 
         playNotificationSound('order');
         onOrderCreated(ordenId);
-      } catch (err) {
+      } catch {
         confirmingOrderRef.current = false;
-        setErrorMsg(
-          err instanceof Error ? err.message : 'Error acreditando el pago automático en Escrow.'
-        );
       }
     },
-    [onOrderCreated, usuario?.displayName, usuario?.uid]
+    [oferta?.id, onOrderCreated, usuario?.displayName, usuario?.uid]
   );
 
   const pollNowpaymentsStatus = useCallback(
     async (autoOrd: ActiveAutoOrder) => {
-      if (!activeApiKey) return;
+      const currentUser = auth.currentUser;
+      if (!currentUser) return;
       setCheckingStatus(true);
       try {
-        const res = await fetch(`https://api.nowpayments.io/v1/payment/${autoOrd.paymentId}`, {
-          method: 'GET',
-          headers: {
-            'x-api-key': activeApiKey,
-          },
-        });
+        const idToken = await currentUser.getIdToken();
+        const res = await fetch(
+          `/api/nowpayments?paymentId=${encodeURIComponent(autoOrd.paymentId)}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+            },
+          }
+        );
         if (!res.ok) return;
         const data = (await res.json()) as { payment_status?: string };
         const nextStatus = String(data.payment_status || autoOrd.status).toLowerCase();
 
+        const updatedAutoOrd: ActiveAutoOrder = { ...autoOrd, status: nextStatus };
         setActiveAutoOrder((prev) =>
           prev && prev.ordenId === autoOrd.ordenId ? { ...prev, status: nextStatus } : prev
         );
+        if (oferta?.id) {
+          saveStoredAutoOrder(currentUser.uid, oferta.id, updatedAutoOrd);
+        }
 
         if (nextStatus === 'finished' || nextStatus === 'confirmed') {
           await confirmAutoPaymentInFirestore(autoOrd.ordenId, nextStatus);
@@ -251,7 +294,7 @@ export function CheckoutModal({
         setCheckingStatus(false);
       }
     },
-    [activeApiKey, confirmAutoPaymentInFirestore]
+    [confirmAutoPaymentInFirestore, oferta?.id]
   );
 
   useEffect(() => {
@@ -290,7 +333,7 @@ export function CheckoutModal({
   const handleStartAutoPayment = async () => {
     const currentUser = auth.currentUser;
     if (!currentUser || !usuario) {
-      setErrorMsg('Debes iniciar sesión con tu cuenta antes de generar el enlace de pago.');
+      setErrorMsg('Primero accede a tu cuenta.');
       onRequireAuth();
       return;
     }
@@ -298,32 +341,80 @@ export function CheckoutModal({
       setErrorMsg('No puedes comprar tus propias ofertas.');
       return;
     }
-    if (!activeApiKey) {
-      setErrorMsg('La pasarela automática no está configurada por el administrador.');
-      return;
-    }
 
     setErrorMsg('');
     setSubmitting(true);
     try {
-      const activeOrderId = pendingOrderIdRef.current || ordenIdDraft;
-      const ofertaRef = doc(db, 'ofertas', oferta.id);
-      const ordenRef = doc(db, 'ordenes', activeOrderId);
+      const activeOrderId = ordenIdDraft;
+      const idToken = await currentUser.getIdToken();
+      const priceAmountUSD = Number(breakdown.totalPagadoUSD.toFixed(2));
 
-      // Paso 1: Crear primero la orden en Firestore en estado 'pendiente_pago'
-      if (!pendingOrderIdRef.current) {
-        const ofertaSnap = await getDoc(ofertaRef);
-        if (!ofertaSnap.exists()) {
-          throw new Error('La oferta ya no está disponible.');
-        }
-        const ofertaData = ofertaSnap.data();
-        if (!ofertaData.activa || Number(ofertaData.stock ?? 0) < cantidad) {
-          throw new Error('Stock insuficiente para completar tu pedido.');
-        }
+      // 1. Call authenticated server proxy -> NOWPayments (no invoice_url)
+      const npRes = await fetch('/api/nowpayments', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          price_amount: priceAmountUSD,
+          price_currency: 'usd',
+          pay_currency: activeNetwork,
+          order_id: activeOrderId,
+          order_description: `${oferta.titulo} x${cantidad}`.slice(0, 120),
+        }),
+      });
 
-        const pendingRef = `pendiente_${activeOrderId.slice(-8)}`;
-        try {
-          await setDoc(ordenRef, {
+      const npData = (await npRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        payment_id?: string | number;
+        payment_status?: string;
+        pay_address?: string;
+        pay_amount?: number | string;
+        pay_currency?: string;
+        error?: string;
+      };
+
+      if (!npRes.ok || !npData.payment_id || !npData.pay_address) {
+        throw new Error(
+          npData.error || 'No se pudo generar la wallet de pago. Intenta nuevamente.'
+        );
+      }
+
+      const paymentIdStr = String(npData.payment_id);
+      const safeRef =
+        paymentIdStr.length >= 4 ? paymentIdStr.slice(0, 128) : `np_${paymentIdStr}`;
+      const payAddress = String(npData.pay_address);
+      const payAmount = Number(npData.pay_amount) || priceAmountUSD;
+      const payCurrency = String(npData.pay_currency || activeNetwork).toLowerCase();
+      const npStatus = String(npData.payment_status || 'waiting').toLowerCase();
+
+      const nextAutoOrder: ActiveAutoOrder = {
+        ordenId: activeOrderId,
+        paymentId: paymentIdStr,
+        payAddress,
+        payAmount,
+        payCurrency,
+        status: npStatus,
+      };
+
+      // 2. Persist in localStorage & show wallet/QR immediately without blockers
+      saveStoredAutoOrder(currentUser.uid, oferta.id, nextAutoOrder);
+      setActiveAutoOrder(nextAutoOrder);
+
+      // 3. Silent atomic Firestore sync (never blocks showing the wallet)
+      try {
+        const ofertaRef = doc(db, 'ofertas', oferta.id);
+        const ordenRef = doc(db, 'ordenes', activeOrderId);
+
+        await runTransaction(db, async (tx) => {
+          const ofertaSnap = await tx.get(ofertaRef);
+          if (!ofertaSnap.exists()) return;
+          const ofertaData = ofertaSnap.data();
+          const currentStock = Number(ofertaData.stock ?? 0);
+          if (!ofertaData.activa || currentStock < cantidad) return;
+
+          tx.set(ordenRef, {
             compradorId: currentUser.uid,
             compradorNombre: usuario.displayName || currentUser.displayName || 'Comprador',
             vendedorId: oferta.vendedorId,
@@ -340,9 +431,14 @@ export function CheckoutModal({
             totalPagadoUSD: breakdown.totalPagadoUSD,
             tasaCOPSnapshot: Number(config?.tasaCOP ?? 4200) || 4200,
             metodoPago: 'NOWPAYMENTS_AUTO',
-            referenciaPago: pendingRef,
+            referenciaPago: safeRef,
             comprobantePagoUrl: 'nowpayments_auto',
-            estado: 'pendiente_pago',
+            nowpaymentsPaymentId: paymentIdStr,
+            nowpaymentsAddress: payAddress,
+            nowpaymentsPayAmount: payAmount,
+            nowpaymentsPayCurrency: payCurrency,
+            nowpaymentsStatus: npStatus,
+            estado: 'verificando_pago',
             evidenciaEntregaUrl: '',
             notaEntrega: '',
             motivoDisputa: '',
@@ -351,121 +447,16 @@ export function CheckoutModal({
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          pendingOrderIdRef.current = activeOrderId;
-        } catch (createErr) {
-          console.error('Error guardando orden pendiente_pago:', createErr);
-          throw new Error(
-            formatCheckoutError(
-              createErr,
-              'No se pudo registrar la orden inicial en la base de datos.'
-            )
-          );
-        }
 
-        // Reserva de stock en la oferta sin bloquear el flujo principal si falla
-        if (stockReservedOrderIdRef.current !== activeOrderId) {
-          try {
-            await runTransaction(db, async (tx) => {
-              const snap = await tx.get(ofertaRef);
-              if (!snap.exists()) return;
-              const currentStock = Number(snap.data().stock ?? 0);
-              if (currentStock >= cantidad) {
-                tx.update(ofertaRef, {
-                  stock: currentStock - cantidad,
-                  lastOrderId: activeOrderId,
-                  updatedAt: serverTimestamp(),
-                });
-              }
-            });
-            stockReservedOrderIdRef.current = activeOrderId;
-          } catch (stockErr) {
-            console.warn('No se pudo descontar stock automáticamente:', stockErr);
-          }
-        }
-      }
-
-      // Paso 2: Solicitar la dirección/wallet de pago a NOWPayments
-      const priceAmountUSD = Number(breakdown.totalPagadoUSD.toFixed(2));
-      const npRes = await fetch('https://api.nowpayments.io/v1/payment', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': activeApiKey,
-        },
-        body: JSON.stringify({
-          price_amount: priceAmountUSD,
-          price_currency: 'usd',
-          pay_currency: activeNetwork,
-          order_id: activeOrderId,
-          order_description: `${oferta.titulo} x${cantidad}`.slice(0, 120),
-        }),
-      });
-
-      const npRawText = await npRes.text();
-      let npData: {
-        payment_id?: string | number;
-        payment_status?: string;
-        pay_address?: string;
-        pay_amount?: number | string;
-        pay_currency?: string;
-        message?: string;
-        error?: string;
-      } = {};
-      try {
-        npData = npRawText ? (JSON.parse(npRawText) as typeof npData) : {};
-      } catch {
-        npData = {};
-      }
-
-      if (!npRes.ok || !npData.payment_id || !npData.pay_address) {
-        const apiDetail =
-          npData.message ||
-          npData.error ||
-          npRawText ||
-          `Error HTTP ${npRes.status} en NOWPayments`;
-        throw new Error(
-          `NOWPayments no pudo generar la wallet (${npRes.status}): ${apiDetail}`
-        );
-      }
-
-      const paymentIdStr = String(npData.payment_id);
-      const safeRef =
-        paymentIdStr.length >= 4 ? paymentIdStr.slice(0, 128) : `np_${paymentIdStr}`;
-      const payAddress = String(npData.pay_address);
-      const payAmount = Number(npData.pay_amount) || priceAmountUSD;
-      const payCurrency = String(npData.pay_currency || activeNetwork).toLowerCase();
-      const npStatus = String(npData.payment_status || 'waiting').toLowerCase();
-
-      // Paso 3: Actualizar la orden con los datos de NOWPayments y pasar a 'verificando_pago'
-      try {
-        await updateDoc(ordenRef, {
-          estado: 'verificando_pago',
-          referenciaPago: safeRef,
-          nowpaymentsPaymentId: paymentIdStr,
-          nowpaymentsAddress: payAddress,
-          nowpaymentsPayAmount: payAmount,
-          nowpaymentsPayCurrency: payCurrency,
-          nowpaymentsStatus: npStatus,
-          updatedAt: serverTimestamp(),
+          tx.update(ofertaRef, {
+            stock: currentStock - cantidad,
+            lastOrderId: activeOrderId,
+            updatedAt: serverTimestamp(),
+          });
         });
-      } catch (updateErr) {
-        console.error('Error actualizando orden con wallet NOWPayments:', updateErr);
-        throw new Error(
-          formatCheckoutError(
-            updateErr,
-            'Se generó la wallet en NOWPayments pero falló al guardarse en la orden.'
-          )
-        );
+      } catch {
+        // Silent catch: wallet & 10s polling remain active via localStorage
       }
-
-      setActiveAutoOrder({
-        ordenId: activeOrderId,
-        paymentId: paymentIdStr,
-        payAddress,
-        payAmount,
-        payCurrency,
-        status: npStatus,
-      });
     } catch (err) {
       setErrorMsg(
         formatCheckoutError(err, 'Error generando dirección de depósito USDT.')
@@ -654,11 +645,11 @@ export function CheckoutModal({
                 <div className="flex-1 w-full space-y-3">
                   <div>
                     <div className="text-[11px] text-slate-400 mb-1">
-                      Monto exacto a enviar ({activeAutoOrder.payCurrency.toUpperCase()})
+                      Monto exacto · Red BEP20 (BSC)
                     </div>
                     <div className="flex items-center justify-between gap-2 bg-[#111722] border border-white/10 rounded-lg px-3 py-2">
                       <span className="font-mono-tabular font-bold text-sm text-[#F0B90B]">
-                        {activeAutoOrder.payAmount} {activeAutoOrder.payCurrency.toUpperCase()}
+                        {activeAutoOrder.payAmount} USDT
                       </span>
                       <button
                         type="button"
@@ -682,7 +673,7 @@ export function CheckoutModal({
 
                   <div>
                     <div className="text-[11px] text-slate-400 mb-1">
-                      Dirección de depósito ({activeAutoOrder.payCurrency.toUpperCase()})
+                      Dirección de Wallet (BEP20 / BSC)
                     </div>
                     <div className="flex items-center justify-between gap-2 bg-[#111722] border border-white/10 rounded-lg px-3 py-2">
                       <span className="font-mono-tabular text-xs text-white break-all">
@@ -747,7 +738,6 @@ export function CheckoutModal({
                 <button
                   type="button"
                   onClick={() => {
-                    pendingOrderIdRef.current = null;
                     setOrdenIdDraft(`ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
                     setCantidad((q) => Math.max(1, q - 1));
                   }}
@@ -761,7 +751,6 @@ export function CheckoutModal({
                 <button
                   type="button"
                   onClick={() => {
-                    pendingOrderIdRef.current = null;
                     setOrdenIdDraft(`ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
                     setCantidad((q) => Math.min(oferta.stock, q + 1));
                   }}

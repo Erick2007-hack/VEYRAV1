@@ -518,8 +518,7 @@ export default function App() {
               DEFAULT_CONFIG.comisionVendedorPct
             ),
             sandboxMode: Boolean(data.sandboxMode),
-            nowpaymentsApiKey:
-              String(data.nowpaymentsApiKey || '').trim() || DEFAULT_CONFIG.nowpaymentsApiKey,
+            nowpaymentsApiKey: '',
             preferredNetwork:
               String(data.preferredNetwork || '').trim() || DEFAULT_CONFIG.preferredNetwork,
             paymentMode: data.paymentMode === 'manual' ? 'manual' : 'automatic',
