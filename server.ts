@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response } from 'express';
+import payoutHandler from './api/payout.js';
 
 dotenv.config();
 
@@ -58,8 +59,17 @@ async function startServer() {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
-      binanceConfigured: Boolean(process.env.BINANCE_API_KEY && process.env.BINANCE_SECRET_KEY),
+      nowpaymentsPayoutConfigured: Boolean(
+        process.env.NOWPAYMENTS_API_KEY &&
+          process.env.NOWPAYMENTS_EMAIL &&
+          process.env.NOWPAYMENTS_PASSWORD
+      ),
     });
+  });
+
+  // Automated NOWPayments BEP20 Payout (mirrors Vercel Serverless /api/payout.js)
+  app.post('/api/payout', (req: Request, res: Response) => {
+    void payoutHandler(req, res);
   });
 
   // Create Binance Pay Order (Live OpenAPI v3 or Cryptographically Signed Sandbox)
@@ -83,7 +93,7 @@ async function startServer() {
       const cleanProductName =
         typeof productName === 'string' && productName.trim().length > 0
           ? productName.trim().slice(0, 120)
-          : 'Orden Marketplace VaultGG';
+          : 'Orden Marketplace Veyra';
 
       const apiKey = process.env.BINANCE_API_KEY || '';
       const secretKey = process.env.BINANCE_SECRET_KEY || '';
@@ -154,7 +164,7 @@ async function startServer() {
       // Sandbox Mode: Signed deterministic prepay order for end-to-end testing
       const prepayId = `BNP_SBX_${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
       const sandboxSignature = signSandboxReceipt(ordenId, prepayId, numericAmount, buyerUid);
-      const qrContent = `https://app.binance.com/payment/secpay?linkToken=${prepayId}&amount=${numericAmount.toFixed(2)}&currency=USDT&merchant=VaultGG`;
+      const qrContent = `https://app.binance.com/payment/secpay?linkToken=${prepayId}&amount=${numericAmount.toFixed(2)}&currency=USDT&merchant=Veyra`;
 
       res.json({
         mode: 'BINANCE_SANDBOX',
@@ -316,7 +326,7 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VaultGG server running on http://0.0.0.0:${PORT}`);
+    console.log(`Veyra server running on http://0.0.0.0:${PORT}`);
   });
 }
 

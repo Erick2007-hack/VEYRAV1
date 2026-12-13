@@ -87,10 +87,11 @@ export function SellerDashboard({
   // Withdrawals
   const [retiros, setRetiros] = useState<Retiro[]>([]);
   const [retiroMontoUSD, setRetiroMontoUSD] = useState('');
-  const [retiroMetodo, setRetiroMetodo] = useState<MetodoRetiro>('BINANCE_USDT');
+  const [retiroMetodo, setRetiroMetodo] = useState<MetodoRetiro>('USDT_BSC');
   const [retiroCuenta, setRetiroCuenta] = useState('');
   const [retiroLoading, setRetiroLoading] = useState(false);
   const [retiroMsg, setRetiroMsg] = useState('');
+  const [retiroIsError, setRetiroIsError] = useState(false);
 
   useEffect(() => {
     if (!juegoId && juegos.length > 0) {
@@ -165,11 +166,17 @@ export function SellerDashboard({
       });
 
     const withdrawalItems = retiros.map((r) => {
-      let estadoLabel = 'Solicitado';
+      let estadoLabel = 'Procesando';
       let estadoColor = 'text-[#F0B90B]';
-      if (r.estado === 'aprobado') {
+      if (r.estado === 'completado') {
+        estadoLabel = 'Enviado (Auto)';
+        estadoColor = 'text-emerald-400';
+      } else if (r.estado === 'aprobado') {
         estadoLabel = 'Aprobado';
         estadoColor = 'text-emerald-400';
+      } else if (r.estado === 'pendiente_revision') {
+        estadoLabel = 'Revisión manual';
+        estadoColor = 'text-amber-300';
       } else if (r.estado === 'rechazado') {
         estadoLabel = 'Rechazado';
         estadoColor = 'text-rose-400';
@@ -177,8 +184,8 @@ export function SellerDashboard({
       return {
         id: `ret-${r.id}`,
         tipo: 'retiro' as const,
-        titulo: `Retiro · ${r.metodo}`,
-        detalle: `Cuenta: ${r.cuentaDestino}`,
+        titulo: `Retiro · ${r.metodo === 'USDT_BSC' ? 'USDT (BEP20)' : r.metodo}`,
+        detalle: `Destino: ${r.cuentaDestino}`,
         montoUSD: r.montoUSD,
         signo: '-' as const,
         estadoLabel,
@@ -332,22 +339,43 @@ export function SellerDashboard({
     }
   };
 
+  const minWithdrawUSD = Math.max(1, Number(config.minWithdrawUSD || 5));
+  const maxAutoWithdrawUSD = Math.max(1, Number(config.maxAutoWithdrawUSD || 50));
+  const autoWithdrawActive = config.autoWithdrawEnabled ?? true;
+
   const handleRequestWithdrawal = async (e: React.FormEvent) => {
     e.preventDefault();
     setRetiroMsg('');
+    setRetiroIsError(false);
+
     const montoUSD = Number(retiroMontoUSD);
-    if (!Number.isFinite(montoUSD) || montoUSD < 1) {
-      setRetiroMsg('El monto mínimo de retiro es 1.00 USD.');
+    const destino = retiroCuenta.trim();
+
+    if (!Number.isFinite(montoUSD) || montoUSD < minWithdrawUSD) {
+      setRetiroIsError(true);
+      setRetiroMsg(`El monto mínimo de retiro es ${minWithdrawUSD.toFixed(2)} USD.`);
       return;
     }
     if (montoUSD > usuario.saldoDisponible) {
+      setRetiroIsError(true);
       setRetiroMsg('Saldo disponible insuficiente.');
       return;
     }
-    if (retiroCuenta.trim().length < 4) {
-      setRetiroMsg('Ingresa tu ID de Binance Pay o cuenta destino.');
+    if (retiroMetodo === 'USDT_BSC' && !/^0x[a-fA-F0-9]{40}$/.test(destino)) {
+      setRetiroIsError(true);
+      setRetiroMsg(
+        'Ingresa una dirección USDT BEP20 válida (debe iniciar con 0x y tener 42 caracteres).'
+      );
       return;
     }
+    if (destino.length < 4) {
+      setRetiroIsError(true);
+      setRetiroMsg('Ingresa una cuenta o dirección destino válida.');
+      return;
+    }
+
+    const shouldAutoPayout =
+      retiroMetodo === 'USDT_BSC' && autoWithdrawActive && montoUSD <= maxAutoWithdrawUSD;
 
     setRetiroLoading(true);
     const retiroId = `ret_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -365,14 +393,16 @@ export function SellerDashboard({
           vendedorNombre: usuario.displayName,
           montoUSD: Number(montoUSD.toFixed(2)),
           metodo: retiroMetodo,
-          cuentaDestino: retiroCuenta.trim(),
+          cuentaDestino: destino,
           tasaCOPSnapshot: config.tasaCOP,
           montoLocalEstimado:
-            retiroMetodo === 'BINANCE_USDT'
+            retiroMetodo === 'USDT_BSC' || retiroMetodo === 'BINANCE_USDT'
               ? Number(montoUSD.toFixed(2))
               : Math.round(montoUSD * config.tasaCOP),
-          estado: 'pendiente',
-          notaAdmin: '',
+          estado: shouldAutoPayout ? 'pendiente' : 'pendiente_revision',
+          notaAdmin: shouldAutoPayout
+            ? 'Iniciando transferencia automática vía NOWPayments...'
+            : 'En cola para aprobación manual del SuperAdmin.',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -383,10 +413,65 @@ export function SellerDashboard({
           updatedAt: serverTimestamp(),
         });
       });
+
+      if (shouldAutoPayout) {
+        try {
+          const payoutRes = await fetch('/api/payout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              address: destino,
+              amount: Number(montoUSD.toFixed(2)),
+              currency: config.preferredNetwork || 'usdtbsc',
+              retiroId,
+            }),
+          });
+          const payoutData = (await payoutRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            payoutId?: string;
+            error?: string;
+          };
+
+          if (payoutRes.ok && payoutData.ok) {
+            await updateDoc(doc(db, 'retiros', retiroId), {
+              estado: 'completado',
+              payoutBatchId: String(payoutData.payoutId || '').slice(0, 128),
+              notaAdmin: 'Retiro automático enviado vía NOWPayments (USDT BEP20).',
+              updatedAt: serverTimestamp(),
+            });
+            setRetiroMsg(
+              `¡Retiro automático completado! Se enviaron ${montoUSD.toFixed(2)} USDT a tu billetera BEP20.`
+            );
+          } else {
+            await updateDoc(doc(db, 'retiros', retiroId), {
+              estado: 'pendiente_revision',
+              notaAdmin: String(
+                payoutData.error || 'No se pudo completar el envío automático; pendiente de revisión manual.'
+              ).slice(0, 400),
+              updatedAt: serverTimestamp(),
+            });
+            setRetiroMsg(
+              'El envío automático requiere verificación adicional; tu retiro quedó en cola de revisión manual del SuperAdmin.'
+            );
+          }
+        } catch {
+          await updateDoc(doc(db, 'retiros', retiroId), {
+            estado: 'pendiente_revision',
+            notaAdmin: 'Error de conexión con la pasarela; marcado para revisión manual.',
+            updatedAt: serverTimestamp(),
+          });
+          setRetiroMsg(
+            'Tu retiro quedó registrado para revisión manual del SuperAdmin (tu saldo está protegido).'
+          );
+        }
+      } else {
+        setRetiroMsg('Solicitud de retiro enviada para aprobación del SuperAdmin.');
+      }
+
       setRetiroMontoUSD('');
       setRetiroCuenta('');
-      setRetiroMsg('Solicitud de retiro enviada al SuperAdmin.');
     } catch (err) {
+      setRetiroIsError(true);
       setRetiroMsg(err instanceof Error ? err.message : 'Error solicitando retiro.');
     } finally {
       setRetiroLoading(false);
@@ -741,16 +826,32 @@ export function SellerDashboard({
 
           {/* Withdrawal request */}
           <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
-            <h2 className="text-lg font-bold text-white">Solicitar Retiro</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-bold text-white">Retirar Fondos</h2>
+              <span className="text-xs text-slate-400 font-mono-tabular">
+                Mínimo: ${minWithdrawUSD.toFixed(2)} USD
+              </span>
+            </div>
+
+            {usuario.saldoDisponible < minWithdrawUSD && (
+              <div className="p-3 rounded-lg bg-[#090D12] border border-white/10 text-xs text-slate-400">
+                Necesitas al menos{' '}
+                <span className="font-mono-tabular font-semibold text-white">
+                  ${minWithdrawUSD.toFixed(2)} USDT
+                </span>{' '}
+                disponibles para habilitar los retiros.
+              </div>
+            )}
+
             <form onSubmit={handleRequestWithdrawal} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input
                 type="number"
                 step="0.01"
-                min="1"
+                min={minWithdrawUSD}
                 required
                 value={retiroMontoUSD}
                 onChange={(e) => setRetiroMontoUSD(e.target.value)}
-                placeholder="Monto USD"
+                placeholder={`Monto USD (mín. ${minWithdrawUSD})`}
                 className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none focus:border-emerald-500"
               />
               <select
@@ -758,7 +859,8 @@ export function SellerDashboard({
                 onChange={(e) => setRetiroMetodo(e.target.value as MetodoRetiro)}
                 className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none"
               >
-                <option value="BINANCE_USDT">Binance Pay (USDT)</option>
+                <option value="USDT_BSC">USDT (BEP20 · Automático)</option>
+                <option value="BINANCE_USDT">Binance Pay (USDT Manual)</option>
                 <option value="NEQUI_COP">Nequi (COP)</option>
                 <option value="BANCOLOMBIA_COP">Bancolombia (COP)</option>
               </select>
@@ -766,21 +868,38 @@ export function SellerDashboard({
                 type="text"
                 required
                 minLength={4}
+                maxLength={140}
                 value={retiroCuenta}
                 onChange={(e) => setRetiroCuenta(e.target.value)}
-                placeholder="ID Binance / Cuenta"
-                className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none focus:border-emerald-500"
+                placeholder={
+                  retiroMetodo === 'USDT_BSC'
+                    ? 'Billetera BEP20 (0x...)'
+                    : 'ID Binance / Número de cuenta'
+                }
+                className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none focus:border-emerald-500"
               />
               <button
                 type="submit"
-                disabled={retiroLoading}
-                className="sm:col-span-3 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#F0B90B] text-slate-950 font-bold text-xs hover:bg-[#f5c531] cursor-pointer"
+                disabled={retiroLoading || usuario.saldoDisponible < minWithdrawUSD}
+                className="sm:col-span-3 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#F0B90B] text-slate-950 font-bold text-xs hover:bg-[#f5c531] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 <ArrowUpRight className="w-4 h-4" />
-                {retiroLoading ? 'Procesando...' : 'Solicitar Retiro'}
+                {retiroLoading
+                  ? 'Procesando retiro...'
+                  : retiroMetodo === 'USDT_BSC'
+                  ? 'Retirar USDT (BEP20)'
+                  : 'Solicitar Retiro'}
               </button>
             </form>
-            {retiroMsg && <div className="text-xs text-emerald-300">{retiroMsg}</div>}
+            {retiroMsg && (
+              <div
+                className={`text-xs ${
+                  retiroIsError ? 'text-rose-300' : 'text-emerald-300'
+                }`}
+              >
+                {retiroMsg}
+              </div>
+            )}
           </div>
         </div>
       </div>

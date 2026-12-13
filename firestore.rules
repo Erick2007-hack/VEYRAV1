@@ -66,11 +66,17 @@ service cloud.firestore {
     // ------------------------------------------------------------------
     function isValidConfigGeneral(data) {
       return data.keys().hasAll(['tasaCOP', 'comisionCompradorPct', 'comisionVendedorPct', 'sandboxMode', 'updatedAt', 'updatedBy'])
-        && data.keys().hasOnly(['tasaCOP', 'comisionCompradorPct', 'comisionVendedorPct', 'sandboxMode', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['tasaCOP', 'comisionCompradorPct', 'comisionVendedorPct', 'sandboxMode', 'nowpaymentsApiKey', 'preferredNetwork', 'paymentMode', 'autoWithdrawEnabled', 'maxAutoWithdrawUSD', 'minWithdrawUSD', 'updatedAt', 'updatedBy'])
         && data.tasaCOP is number && data.tasaCOP >= 100 && data.tasaCOP <= 100000
         && data.comisionCompradorPct is number && data.comisionCompradorPct >= 0 && data.comisionCompradorPct <= 25
         && data.comisionVendedorPct is number && data.comisionVendedorPct >= 0 && data.comisionVendedorPct <= 25
         && data.sandboxMode is bool
+        && (!('nowpaymentsApiKey' in data) || (data.nowpaymentsApiKey is string && data.nowpaymentsApiKey.size() <= 160))
+        && (!('preferredNetwork' in data) || (data.preferredNetwork is string && data.preferredNetwork.size() >= 2 && data.preferredNetwork.size() <= 40))
+        && (!('paymentMode' in data) || data.paymentMode in ['automatic', 'manual'])
+        && (!('autoWithdrawEnabled' in data) || data.autoWithdrawEnabled is bool)
+        && (!('maxAutoWithdrawUSD' in data) || (data.maxAutoWithdrawUSD is number && data.maxAutoWithdrawUSD >= 1 && data.maxAutoWithdrawUSD <= 100000))
+        && (!('minWithdrawUSD' in data) || (data.minWithdrawUSD is number && data.minWithdrawUSD >= 1 && data.minWithdrawUSD <= 10000))
         && data.updatedAt is timestamp
         && isValidId(data.updatedBy);
     }
@@ -179,7 +185,7 @@ service cloud.firestore {
 
     function isValidOrden(data) {
       return data.keys().hasAll(['compradorId', 'compradorNombre', 'vendedorId', 'vendedorNombre', 'ofertaId', 'ofertaTitulo', 'juegoNombre', 'categoria', 'cantidad', 'precioSubtotalUSD', 'comisionCompradorUSD', 'comisionVendedorUSD', 'montoNetoVendedorUSD', 'totalPagadoUSD', 'tasaCOPSnapshot', 'metodoPago', 'referenciaPago', 'comprobantePagoUrl', 'estado', 'evidenciaEntregaUrl', 'notaEntrega', 'motivoDisputa', 'resolucionAdmin', 'resenado', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['compradorId', 'compradorNombre', 'vendedorId', 'vendedorNombre', 'ofertaId', 'ofertaTitulo', 'juegoNombre', 'categoria', 'cantidad', 'precioSubtotalUSD', 'comisionCompradorUSD', 'comisionVendedorUSD', 'montoNetoVendedorUSD', 'totalPagadoUSD', 'tasaCOPSnapshot', 'metodoPago', 'referenciaPago', 'comprobantePagoUrl', 'estado', 'evidenciaEntregaUrl', 'notaEntrega', 'motivoDisputa', 'resolucionAdmin', 'resenado', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['compradorId', 'compradorNombre', 'vendedorId', 'vendedorNombre', 'ofertaId', 'ofertaTitulo', 'juegoNombre', 'categoria', 'cantidad', 'precioSubtotalUSD', 'comisionCompradorUSD', 'comisionVendedorUSD', 'montoNetoVendedorUSD', 'totalPagadoUSD', 'tasaCOPSnapshot', 'metodoPago', 'referenciaPago', 'referenciaPagoNorm', 'comprobantePagoUrl', 'nowpaymentsPaymentId', 'nowpaymentsAddress', 'nowpaymentsPayAmount', 'nowpaymentsPayCurrency', 'nowpaymentsStatus', 'estado', 'evidenciaEntregaUrl', 'notaEntrega', 'motivoDisputa', 'resolucionAdmin', 'resenado', 'createdAt', 'updatedAt'])
         && isValidId(data.compradorId)
         && data.compradorNombre is string && data.compradorNombre.size() >= 1 && data.compradorNombre.size() <= 80
         && isValidId(data.vendedorId)
@@ -196,9 +202,15 @@ service cloud.firestore {
         && data.montoNetoVendedorUSD is number && data.montoNetoVendedorUSD > 0 && data.montoNetoVendedorUSD <= 500000
         && data.totalPagadoUSD is number && data.totalPagadoUSD > 0 && data.totalPagadoUSD <= 600000
         && data.tasaCOPSnapshot is number && data.tasaCOPSnapshot >= 100 && data.tasaCOPSnapshot <= 100000
-        && data.metodoPago in ['BINANCE_PAY_MANUAL', 'NEQUI_MANUAL']
+        && data.metodoPago in ['NOWPAYMENTS_AUTO', 'BINANCE_PAY_MANUAL', 'NEQUI_MANUAL']
         && data.referenciaPago is string && data.referenciaPago.size() >= 4 && data.referenciaPago.size() <= 128
+        && (!('referenciaPagoNorm' in data) || (data.referenciaPagoNorm is string && data.referenciaPagoNorm.size() <= 128))
         && data.comprobantePagoUrl is string && data.comprobantePagoUrl.size() >= 10 && data.comprobantePagoUrl.size() <= 250000
+        && (!('nowpaymentsPaymentId' in data) || (data.nowpaymentsPaymentId is string && data.nowpaymentsPaymentId.size() <= 128))
+        && (!('nowpaymentsAddress' in data) || (data.nowpaymentsAddress is string && data.nowpaymentsAddress.size() <= 160))
+        && (!('nowpaymentsPayAmount' in data) || (data.nowpaymentsPayAmount is number && data.nowpaymentsPayAmount >= 0 && data.nowpaymentsPayAmount <= 600000))
+        && (!('nowpaymentsPayCurrency' in data) || (data.nowpaymentsPayCurrency is string && data.nowpaymentsPayCurrency.size() <= 40))
+        && (!('nowpaymentsStatus' in data) || (data.nowpaymentsStatus is string && data.nowpaymentsStatus.size() <= 40))
         && data.estado in ['verificando_pago', 'pagado_retenido', 'entregado_por_vendedor', 'completado', 'en_disputa', 'reembolsado', 'pago_rechazado']
         && data.evidenciaEntregaUrl is string && data.evidenciaEntregaUrl.size() <= 250000
         && data.notaEntrega is string && data.notaEntrega.size() <= 600
@@ -257,18 +269,28 @@ service cloud.firestore {
 
     function isValidRetiro(data) {
       return data.keys().hasAll(['vendedorId', 'vendedorNombre', 'montoUSD', 'metodo', 'cuentaDestino', 'tasaCOPSnapshot', 'montoLocalEstimado', 'estado', 'notaAdmin', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['vendedorId', 'vendedorNombre', 'montoUSD', 'metodo', 'cuentaDestino', 'tasaCOPSnapshot', 'montoLocalEstimado', 'estado', 'notaAdmin', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['vendedorId', 'vendedorNombre', 'montoUSD', 'metodo', 'cuentaDestino', 'tasaCOPSnapshot', 'montoLocalEstimado', 'estado', 'notaAdmin', 'payoutBatchId', 'createdAt', 'updatedAt'])
         && isValidId(data.vendedorId)
         && data.vendedorNombre is string && data.vendedorNombre.size() >= 1 && data.vendedorNombre.size() <= 80
         && data.montoUSD is number && data.montoUSD >= 1 && data.montoUSD <= 100000
-        && data.metodo in ['BINANCE_USDT', 'NEQUI_COP', 'BANCOLOMBIA_COP']
+        && data.metodo in ['USDT_BSC', 'BINANCE_USDT', 'NEQUI_COP', 'BANCOLOMBIA_COP']
         && data.cuentaDestino is string && data.cuentaDestino.size() >= 4 && data.cuentaDestino.size() <= 140
         && data.tasaCOPSnapshot is number && data.tasaCOPSnapshot >= 100 && data.tasaCOPSnapshot <= 100000
         && data.montoLocalEstimado is number && data.montoLocalEstimado >= 0
-        && data.estado in ['pendiente', 'aprobado', 'rechazado']
+        && data.estado in ['pendiente', 'pendiente_revision', 'completado', 'aprobado', 'rechazado']
         && data.notaAdmin is string && data.notaAdmin.size() <= 400
+        && (!('payoutBatchId' in data) || (data.payoutBatchId is string && data.payoutBatchId.size() <= 128))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidReferenciaPago(data) {
+      return data.keys().hasAll(['ordenId', 'compradorId', 'createdAt'])
+        && data.keys().hasOnly(['ordenId', 'compradorId', 'createdAt'])
+        && isValidId(data.ordenId)
+        && isValidId(data.compradorId)
+        && data.compradorId == request.auth.uid
+        && data.createdAt is timestamp;
     }
 
     function isValidAdminRegistry(data) {
@@ -414,7 +436,7 @@ service cloud.firestore {
             && 'lastOrderId' in incoming()
             && !exists(/databases/$(database)/documents/retiros/$(incoming().lastOrderId))
             && getAfter(/databases/$(database)/documents/retiros/$(incoming().lastOrderId)).data.vendedorId == uid
-            && getAfter(/databases/$(database)/documents/retiros/$(incoming().lastOrderId)).data.estado == 'pendiente'
+            && getAfter(/databases/$(database)/documents/retiros/$(incoming().lastOrderId)).data.estado in ['pendiente', 'pendiente_revision']
             && approxEqual(
               incoming().saldoDisponible,
               existing().saldoDisponible - getAfter(/databases/$(database)/documents/retiros/$(incoming().lastOrderId)).data.montoUSD
@@ -424,6 +446,20 @@ service cloud.firestore {
           || (
             isOwner(uid)
             && incoming().diff(existing()).affectedKeys().hasOnly(['online', 'updatedAt'])
+          )
+          // Tier 2g: Acreditación atómica a saldoRetenido al confirmar pago automático NOWPayments
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['saldoRetenido', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.vendedorId == uid
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.metodoPago == 'NOWPAYMENTS_AUTO'
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'verificando_pago'
+            && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'pagado_retenido'
+            && approxEqual(
+              incoming().saldoRetenido,
+              existing().saldoRetenido + get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.montoNetoVendedorUSD
+            )
           )
         );
 
@@ -632,6 +668,19 @@ service cloud.firestore {
               || (existing().estado in ['pagado_retenido', 'entregado_por_vendedor', 'en_disputa'] && incoming().estado in ['completado', 'reembolsado'])
             )
           )
+          // Comprador: Confirmación automática NOWPayments (verificando_pago -> pagado_retenido)
+          || (
+            existing().compradorId == request.auth.uid
+            && existing().metodoPago == 'NOWPAYMENTS_AUTO'
+            && existing().estado == 'verificando_pago'
+            && incoming().estado == 'pagado_retenido'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'nowpaymentsStatus', 'resolucionAdmin', 'updatedAt'])
+            && approxEqual(
+              getAfter(/databases/$(database)/documents/usuarios/$(existing().vendedorId)).data.saldoRetenido,
+              get(/databases/$(database)/documents/usuarios/$(existing().vendedorId)).data.saldoRetenido + existing().montoNetoVendedorUSD
+            )
+            && getAfter(/databases/$(database)/documents/usuarios/$(existing().vendedorId)).data.lastOrderId == ordenId
+          )
           // Vendedor: Entregar orden ya aprobada (pagado_retenido -> entregado_por_vendedor)
           || (
             existing().vendedorId == request.auth.uid
@@ -757,11 +806,13 @@ service cloud.firestore {
         && isSignedIn()
         && isValidRetiro(incoming())
         && incoming().vendedorId == request.auth.uid
-        && incoming().estado == 'pendiente'
-        && incoming().notaAdmin == ''
+        && incoming().estado in ['pendiente', 'pendiente_revision']
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.verificado == true
+        && (
+          get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.verificado == true
+          || get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol == 'superadmin'
+        )
         && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible >= incoming().montoUSD
         && approxEqual(
           getAfter(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible,
@@ -769,16 +820,43 @@ service cloud.firestore {
         );
 
       allow update: if isValidId(retiroId)
-        && isSuperAdmin()
+        && isSignedIn()
         && isValidRetiro(incoming())
-        && existing().estado == 'pendiente'
-        && incoming().estado in ['aprobado', 'rechazado']
         && incoming().vendedorId == existing().vendedorId
         && incoming().montoUSD == existing().montoUSD
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isSuperAdmin()
+            && existing().estado in ['pendiente', 'pendiente_revision']
+            && incoming().estado in ['aprobado', 'completado', 'rechazado']
+          )
+          || (
+            existing().vendedorId == request.auth.uid
+            && existing().estado == 'pendiente'
+            && incoming().estado in ['completado', 'pendiente_revision']
+            && incoming().metodo == existing().metodo
+            && incoming().cuentaDestino == existing().cuentaDestino
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'notaAdmin', 'payoutBatchId', 'updatedAt'])
+          )
+        );
 
       allow delete: if false;
+    }
+
+    // 12. Registro Único de Referencias Manuales (anti-comprobantes duplicados)
+    match /referencias_pago/{refKey} {
+      allow get: if isValidId(refKey) && isSignedIn();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(refKey)
+        && isSignedIn()
+        && isValidReferenciaPago(incoming())
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/referencias_pago/$(refKey))
+        && existsAfter(/databases/$(database)/documents/ordenes/$(incoming().ordenId))
+        && getAfter(/databases/$(database)/documents/ordenes/$(incoming().ordenId)).data.compradorId == request.auth.uid;
+      allow update, delete: if false;
     }
   }
 }

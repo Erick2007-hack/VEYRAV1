@@ -9,6 +9,12 @@
         "comisionCompradorPct": { "type": "number" },
         "comisionVendedorPct": { "type": "number" },
         "sandboxMode": { "type": "boolean" },
+        "nowpaymentsApiKey": { "type": "string", "maxLength": 160 },
+        "preferredNetwork": { "type": "string", "maxLength": 40 },
+        "paymentMode": { "type": "string", "enum": ["automatic", "manual"] },
+        "autoWithdrawEnabled": { "type": "boolean" },
+        "maxAutoWithdrawUSD": { "type": "number" },
+        "minWithdrawUSD": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
       },
@@ -151,9 +157,15 @@
         "montoNetoVendedorUSD": { "type": "number" },
         "totalPagadoUSD": { "type": "number" },
         "tasaCOPSnapshot": { "type": "number" },
-        "metodoPago": { "type": "string", "enum": ["BINANCE_PAY_MANUAL", "NEQUI_MANUAL"] },
+        "metodoPago": { "type": "string", "enum": ["NOWPAYMENTS_AUTO", "BINANCE_PAY_MANUAL", "NEQUI_MANUAL"] },
         "referenciaPago": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "referenciaPagoNorm": { "type": "string", "maxLength": 128 },
         "comprobantePagoUrl": { "type": "string", "minLength": 10, "maxLength": 250000 },
+        "nowpaymentsPaymentId": { "type": "string", "maxLength": 128 },
+        "nowpaymentsAddress": { "type": "string", "maxLength": 160 },
+        "nowpaymentsPayAmount": { "type": "number" },
+        "nowpaymentsPayCurrency": { "type": "string", "maxLength": 40 },
+        "nowpaymentsStatus": { "type": "string", "maxLength": 40 },
         "estado": { "type": "string", "enum": ["verificando_pago", "pagado_retenido", "entregado_por_vendedor", "completado", "en_disputa", "reembolsado", "pago_rechazado"] },
         "evidenciaEntregaUrl": { "type": "string", "maxLength": 250000 },
         "notaEntrega": { "type": "string", "maxLength": 600 },
@@ -218,16 +230,28 @@
         "vendedorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "vendedorNombre": { "type": "string", "minLength": 1, "maxLength": 80 },
         "montoUSD": { "type": "number" },
-        "metodo": { "type": "string", "enum": ["BINANCE_USDT", "NEQUI_COP", "BANCOLOMBIA_COP"] },
+        "metodo": { "type": "string", "enum": ["USDT_BSC", "BINANCE_USDT", "NEQUI_COP", "BANCOLOMBIA_COP"] },
         "cuentaDestino": { "type": "string", "minLength": 4, "maxLength": 140 },
         "tasaCOPSnapshot": { "type": "number" },
         "montoLocalEstimado": { "type": "number" },
-        "estado": { "type": "string", "enum": ["pendiente", "aprobado", "rechazado"] },
+        "estado": { "type": "string", "enum": ["pendiente", "pendiente_revision", "completado", "aprobado", "rechazado"] },
         "notaAdmin": { "type": "string", "maxLength": 400 },
+        "payoutBatchId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["vendedorId", "vendedorNombre", "montoUSD", "metodo", "cuentaDestino", "tasaCOPSnapshot", "montoLocalEstimado", "estado", "notaAdmin", "createdAt", "updatedAt"]
+    },
+    "ReferenciaPago": {
+      "title": "ReferenciaPago",
+      "description": "Unique manual payment reference registry to prevent duplicate receipts.",
+      "type": "object",
+      "properties": {
+        "ordenId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "compradorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ordenId", "compradorId", "createdAt"]
     },
     "AdminRegistry": {
       "title": "AdminRegistry",
@@ -285,6 +309,10 @@
     "/retiros/{retiroId}": {
       "schema": { "$ref": "#/entities/Retiro" },
       "description": "Verified seller withdrawal requests."
+    },
+    "/referencias_pago/{refKey}": {
+      "schema": { "$ref": "#/entities/ReferenciaPago" },
+      "description": "Atomic uniqueness lock for manual payment transaction IDs."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRegistry" },

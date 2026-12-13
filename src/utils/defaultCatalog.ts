@@ -7,6 +7,12 @@ export const DEFAULT_CONFIG: ConfiguracionGeneral = {
   comisionCompradorPct: 2,
   comisionVendedorPct: 3,
   sandboxMode: false,
+  nowpaymentsApiKey: 'YR192SB-337MHQZ-H6YTT03-3KNZCKC',
+  preferredNetwork: 'usdtbsc',
+  paymentMode: 'automatic',
+  autoWithdrawEnabled: true,
+  maxAutoWithdrawUSD: 50,
+  minWithdrawUSD: 5,
 };
 
 export const DEFAULT_PAYMENT_CONFIG: ConfiguracionPagos = {

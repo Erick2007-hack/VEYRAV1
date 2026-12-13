@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   addDoc,
   collection,
@@ -17,13 +17,16 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Loader2,
   Lock,
+  RefreshCw,
   Send,
   ShieldAlert,
   Star,
   Upload,
   X,
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ConfiguracionGeneral,
@@ -35,6 +38,7 @@ import type {
 } from '../types';
 import { validateChatMessage } from '../utils/chatFilter';
 import { formatMoney, fromUSD } from '../utils/currency';
+import { DEFAULT_CONFIG } from '../utils/defaultCatalog';
 import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
 import { playNotificationSound } from '../utils/sound';
 
@@ -87,70 +91,105 @@ export function OrderDetailModal({
   const [comentarioResena, setComentarioResena] = useState('');
   const [submittingAction, setSubmittingAction] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [liveNpStatus, setLiveNpStatus] = useState('');
+  const [checkingNp, setCheckingNp] = useState(false);
+  const [copiedNpKey, setCopiedNpKey] = useState<'addr' | 'amt' | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const knownMsgIdsRef = useRef<Set<string>>(new Set());
   const initialMsgLoadedRef = useRef(false);
+  const confirmingNpRef = useRef(false);
 
   useEffect(() => {
     knownMsgIdsRef.current = new Set();
     initialMsgLoadedRef.current = false;
+    confirmingNpRef.current = false;
+    setLiveNpStatus('');
   }, [ordenId]);
 
-  useEffect(() => {
-    if (!ordenId) return;
-    const path = `ordenes/${ordenId}`;
-    const unsub = onSnapshot(
-      doc(db, 'ordenes', ordenId),
-      (snap) => {
-        if (snap.exists()) {
-          setOrden({ id: snap.id, ...(snap.data() as Omit<Orden, 'id'>) });
-        } else {
-          setOrden(null);
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.GET, path)
-    );
-    return unsub;
-  }, [ordenId]);
+  const checkNowpaymentsOrder = useCallback(
+    async (targetOrden: Orden) => {
+      const paymentId = targetOrden.nowpaymentsPaymentId;
+      const apiKey = (config.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey).trim();
+      if (!paymentId || !apiKey) return;
 
-  useEffect(() => {
-    if (!ordenId) return;
-    const path = `ordenes/${ordenId}/mensajes`;
-    const q = query(collection(db, 'ordenes', ordenId, 'mensajes'), orderBy('createdAt', 'asc'), limit(100));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<MensajeOrden, 'id'>),
-        }));
+      setCheckingNp(true);
+      try {
+        const res = await fetch(`https://api.nowpayments.io/v1/payment/${paymentId}`, {
+          method: 'GET',
+          headers: { 'x-api-key': apiKey },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { payment_status?: string };
+        const nextStatus = String(data.payment_status || '').toLowerCase();
+        if (!nextStatus) return;
+        setLiveNpStatus(nextStatus);
 
-        if (!initialMsgLoadedRef.current) {
-          list.forEach((m) => knownMsgIdsRef.current.add(m.id));
-          initialMsgLoadedRef.current = true;
-        } else {
-          let hasIncomingFromOther = false;
-          for (const m of list) {
-            if (!knownMsgIdsRef.current.has(m.id)) {
-              knownMsgIdsRef.current.add(m.id);
-              if (m.autorId !== usuario.uid) {
-                hasIncomingFromOther = true;
+        if (
+          (nextStatus === 'finished' || nextStatus === 'confirmed') &&
+          targetOrden.compradorId === usuario.uid &&
+          !confirmingNpRef.current
+        ) {
+          confirmingNpRef.current = true;
+          try {
+            await runTransaction(db, async (tx) => {
+              const ordRef = doc(db, 'ordenes', targetOrden.id);
+              const sellerRef = doc(db, 'usuarios', targetOrden.vendedorId);
+              const [ordSnap, sellerSnap] = await Promise.all([tx.get(ordRef), tx.get(sellerRef)]);
+              if (!ordSnap.exists() || ordSnap.data().estado !== 'verificando_pago') {
+                return;
               }
-            }
-          }
-          if (hasIncomingFromOther) {
-            playNotificationSound('message');
+              if (!sellerSnap.exists()) {
+                throw new Error('Vendedor no encontrado.');
+              }
+              const currentRetenido = Number(sellerSnap.data().saldoRetenido || 0);
+              tx.update(ordRef, {
+                estado: 'pagado_retenido',
+                nowpaymentsStatus: nextStatus,
+                resolucionAdmin:
+                  'Pago verificado automáticamente vía NOWPayments. Saldo retenido en custodia Escrow.',
+                updatedAt: serverTimestamp(),
+              });
+              tx.update(sellerRef, {
+                saldoRetenido: Number((currentRetenido + targetOrden.montoNetoVendedorUSD).toFixed(4)),
+                lastOrderId: targetOrden.id,
+                updatedAt: serverTimestamp(),
+              });
+            });
+            playNotificationSound('order');
+          } catch (txErr) {
+            confirmingNpRef.current = false;
+            setActionError(
+              txErr instanceof Error ? txErr.message : 'Error confirmando pago automático.'
+            );
           }
         }
+      } catch {
+        // Retry on next interval
+      } finally {
+        setCheckingNp(false);
+      }
+    },
+    [config.nowpaymentsApiKey, usuario.uid]
+  );
 
-        setMensajes(list);
-        setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, path)
-    );
-    return unsub;
-  }, [ordenId, usuario.uid]);
+  useEffect(() => {
+    if (
+      !orden ||
+      orden.estado !== 'verificando_pago' ||
+      orden.metodoPago !== 'NOWPAYMENTS_AUTO' ||
+      !orden.nowpaymentsPaymentId ||
+      orden.compradorId !== usuario.uid
+    ) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      void checkNowpaymentsOrder(orden);
+    }, 10000);
+
+    return () => window.clearInterval(timer);
+  }, [orden, usuario.uid, checkNowpaymentsOrder]);
 
   if (!ordenId || !orden) return null;
 
@@ -457,44 +496,114 @@ export function OrderDetailModal({
                   Ref. pago:{' '}
                   <span className="font-mono-tabular text-slate-200">{orden.referenciaPago}</span>
                 </span>
-                {(isBuyer || usuario.rol === 'superadmin') && orden.comprobantePagoUrl && (
+                {(isBuyer || usuario.rol === 'superadmin') &&
+                  orden.comprobantePagoUrl &&
+                  orden.comprobantePagoUrl !== 'nowpayments_auto' && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewImage(orden.comprobantePagoUrl)}
+                      className="text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                    >
+                      Ampliar comprobante
+                    </button>
+                  )}
+              </div>
+              {(isBuyer || usuario.rol === 'superadmin') &&
+                orden.comprobantePagoUrl &&
+                orden.comprobantePagoUrl !== 'nowpayments_auto' && (
                   <button
                     type="button"
                     onClick={() => setPreviewImage(orden.comprobantePagoUrl)}
-                    className="text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                    className="block w-full rounded-lg overflow-hidden border border-white/10 bg-[#111722] cursor-pointer"
                   >
-                    Ampliar comprobante
+                    <img
+                      src={orden.comprobantePagoUrl}
+                      alt={`Comprobante de pago orden ${orden.id}`}
+                      className="w-full h-28 object-contain"
+                    />
                   </button>
                 )}
-              </div>
-              {(isBuyer || usuario.rol === 'superadmin') && orden.comprobantePagoUrl && (
-                <button
-                  type="button"
-                  onClick={() => setPreviewImage(orden.comprobantePagoUrl)}
-                  className="block w-full rounded-lg overflow-hidden border border-white/10 bg-[#111722] cursor-pointer"
-                >
-                  <img
-                    src={orden.comprobantePagoUrl}
-                    alt={`Comprobante de pago orden ${orden.id}`}
-                    className="w-full h-28 object-contain"
-                  />
-                </button>
-              )}
             </div>
           </div>
 
-          {orden.estado === 'verificando_pago' && (
-            <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-start gap-3">
-              <Clock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-              <div className="text-xs text-slate-200 space-y-1">
-                <div className="font-semibold text-amber-300">Pago en verificación</div>
-                <p>
-                  El SuperAdmin está validando el comprobante de pago. Cuando se apruebe, el saldo
-                  pasará a Escrow y el vendedor podrá entregar el pedido.
-                </p>
+          {orden.estado === 'verificando_pago' &&
+            (orden.metodoPago === 'NOWPAYMENTS_AUTO' && orden.nowpaymentsAddress ? (
+              <div className="p-4 rounded-lg bg-[#090D12] border border-emerald-500/30 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#F0B90B]">
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    <span>
+                      NOWPayments ({liveNpStatus || orden.nowpaymentsStatus || 'waiting'})
+                    </span>
+                  </div>
+                  {isBuyer && (
+                    <button
+                      type="button"
+                      disabled={checkingNp}
+                      onClick={() => void checkNowpaymentsOrder(orden)}
+                      className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${checkingNp ? 'animate-spin' : ''}`} />
+                      Verificar
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center gap-3.5">
+                  <div className="bg-white p-2 rounded-lg shrink-0">
+                    <QRCodeSVG value={orden.nowpaymentsAddress} size={110} level="M" />
+                  </div>
+                  <div className="flex-1 w-full space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 bg-[#111722] px-2.5 py-1.5 rounded border border-white/10">
+                      <span className="font-mono-tabular font-semibold text-[#F0B90B]">
+                        {orden.nowpaymentsPayAmount ?? orden.totalPagadoUSD}{' '}
+                        {(orden.nowpaymentsPayCurrency || 'usdtbsc').toUpperCase()}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(
+                            String(orden.nowpaymentsPayAmount ?? orden.totalPagadoUSD)
+                          );
+                          setCopiedNpKey('amt');
+                          setTimeout(() => setCopiedNpKey(null), 1500);
+                        }}
+                        className="text-[11px] text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        {copiedNpKey === 'amt' ? 'Copiado' : 'Copiar monto'}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 bg-[#111722] px-2.5 py-1.5 rounded border border-white/10">
+                      <span className="font-mono-tabular text-[11px] text-slate-200 break-all">
+                        {orden.nowpaymentsAddress}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(orden.nowpaymentsAddress || '');
+                          setCopiedNpKey('addr');
+                          setTimeout(() => setCopiedNpKey(null), 1500);
+                        }}
+                        className="text-[11px] text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                      >
+                        {copiedNpKey === 'addr' ? 'Copiado' : 'Copiar'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            ) : (
+              <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-start gap-3">
+                <Clock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div className="text-xs text-slate-200 space-y-1">
+                  <div className="font-semibold text-amber-300">Pago en verificación</div>
+                  <p>
+                    El SuperAdmin está validando el comprobante de pago. Cuando se apruebe, el
+                    saldo pasará a Escrow y el vendedor podrá entregar el pedido.
+                  </p>
+                </div>
+              </div>
+            ))}
 
           {orden.estado === 'entregado_por_vendedor' && (
             <div className="p-4 rounded-lg bg-emerald-500/10 border border-emerald-500/25 space-y-2">

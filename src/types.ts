@@ -14,9 +14,14 @@ export type EstadoOrden =
   | 'en_disputa'
   | 'reembolsado'
   | 'pago_rechazado';
-export type MetodoPago = 'BINANCE_PAY_MANUAL' | 'NEQUI_MANUAL';
-export type MetodoRetiro = 'BINANCE_USDT' | 'NEQUI_COP' | 'BANCOLOMBIA_COP';
-export type EstadoRetiro = 'pendiente' | 'aprobado' | 'rechazado';
+export type MetodoPago = 'NOWPAYMENTS_AUTO' | 'BINANCE_PAY_MANUAL' | 'NEQUI_MANUAL';
+export type MetodoRetiro = 'USDT_BSC' | 'BINANCE_USDT' | 'NEQUI_COP' | 'BANCOLOMBIA_COP';
+export type EstadoRetiro =
+  | 'pendiente'
+  | 'pendiente_revision'
+  | 'completado'
+  | 'aprobado'
+  | 'rechazado';
 
 export const CATEGORIAS_OFERTA: CategoriaOferta[] = [
   'Monedas',
@@ -44,6 +49,12 @@ export interface ConfiguracionGeneral {
   comisionCompradorPct: number;
   comisionVendedorPct: number;
   sandboxMode: boolean;
+  nowpaymentsApiKey: string;
+  preferredNetwork: string;
+  paymentMode: 'automatic' | 'manual';
+  autoWithdrawEnabled: boolean;
+  maxAutoWithdrawUSD: number;
+  minWithdrawUSD: number;
   updatedAt?: Timestamp;
   updatedBy?: string;
 }
@@ -157,7 +168,13 @@ export interface Orden {
   tasaCOPSnapshot: number;
   metodoPago: MetodoPago;
   referenciaPago: string;
+  referenciaPagoNorm?: string;
   comprobantePagoUrl: string;
+  nowpaymentsPaymentId?: string;
+  nowpaymentsAddress?: string;
+  nowpaymentsPayAmount?: number;
+  nowpaymentsPayCurrency?: string;
+  nowpaymentsStatus?: string;
   estado: EstadoOrden;
   evidenciaEntregaUrl: string;
   notaEntrega: string;
@@ -212,6 +229,7 @@ export interface Retiro {
   montoLocalEstimado: number;
   estado: EstadoRetiro;
   notaAdmin: string;
+  payoutBatchId?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

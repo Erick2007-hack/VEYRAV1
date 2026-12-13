@@ -3,6 +3,8 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -14,6 +16,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  ArrowUpRight,
   CheckCircle2,
   Clock,
   DollarSign,
@@ -43,7 +46,7 @@ import type {
   Usuario,
 } from '../types';
 import { formatMoney, fromUSD } from '../utils/currency';
-import { DEFAULT_GAMES, DEFAULT_PAYMENT_CONFIG } from '../utils/defaultCatalog';
+import { DEFAULT_CONFIG, DEFAULT_GAMES, DEFAULT_PAYMENT_CONFIG } from '../utils/defaultCatalog';
 import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
 import { playNotificationSound } from '../utils/sound';
 
@@ -57,7 +60,7 @@ interface AdminDashboardProps {
   onInspectOrder: (ordenId: string) => void;
 }
 
-type AdminSection = 'pagos' | 'resumen' | 'juegos' | 'kyc' | 'disputas' | 'config';
+type AdminSection = 'pagos' | 'retiros' | 'resumen' | 'juegos' | 'kyc' | 'disputas' | 'config';
 
 export function AdminDashboard({
   usuario,
@@ -80,6 +83,22 @@ export function AdminDashboard({
   const [comisionCompradorPct, setComisionCompradorPct] = useState(String(config.comisionCompradorPct));
   const [comisionVendedorPct, setComisionVendedorPct] = useState(String(config.comisionVendedorPct));
   const [sandboxMode, setSandboxMode] = useState(config.sandboxMode);
+  const [nowpaymentsApiKey, setNowpaymentsApiKey] = useState(
+    config.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey
+  );
+  const [preferredNetwork, setPreferredNetwork] = useState(
+    config.preferredNetwork || DEFAULT_CONFIG.preferredNetwork
+  );
+  const [paymentMode, setPaymentMode] = useState<'automatic' | 'manual'>(
+    config.paymentMode || 'automatic'
+  );
+  const [autoWithdrawEnabled, setAutoWithdrawEnabled] = useState(
+    config.autoWithdrawEnabled ?? true
+  );
+  const [maxAutoWithdrawUSD, setMaxAutoWithdrawUSD] = useState(
+    String(config.maxAutoWithdrawUSD ?? 50)
+  );
+  const [minWithdrawUSD, setMinWithdrawUSD] = useState(String(config.minWithdrawUSD ?? 5));
 
   // Config pagos form
   const [binancePayId, setBinancePayId] = useState(paymentConfig.binancePayId);
@@ -108,6 +127,12 @@ export function AdminDashboard({
     setComisionCompradorPct(String(config.comisionCompradorPct));
     setComisionVendedorPct(String(config.comisionVendedorPct));
     setSandboxMode(config.sandboxMode);
+    setNowpaymentsApiKey(config.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey);
+    setPreferredNetwork(config.preferredNetwork || DEFAULT_CONFIG.preferredNetwork);
+    setPaymentMode(config.paymentMode || 'automatic');
+    setAutoWithdrawEnabled(config.autoWithdrawEnabled ?? true);
+    setMaxAutoWithdrawUSD(String(config.maxAutoWithdrawUSD ?? 50));
+    setMinWithdrawUSD(String(config.minWithdrawUSD ?? 5));
   }, [config]);
 
   useEffect(() => {
@@ -178,18 +203,27 @@ export function AdminDashboard({
       o.estado === 'entregado_por_vendedor'
   );
   const pendingKyc = kycList.filter((k) => k.estado === 'pendiente');
-  const pendingRetiros = retiros.filter((r) => r.estado === 'pendiente');
+  const pendingRetiros = retiros.filter(
+    (r) => r.estado === 'pendiente' || r.estado === 'pendiente_revision'
+  );
 
   const handleSeedBaseGames = async () => {
     setAdminMsg('');
     try {
+      const existingSnap = await getDocs(query(collection(db, 'juegos'), limit(50)));
+      const existingCreatedAtMap = new Map<string, unknown>();
+      existingSnap.docs.forEach((d) => {
+        existingCreatedAtMap.set(d.id, d.data().createdAt);
+      });
+
       const batch = writeBatch(db);
       for (const g of DEFAULT_GAMES) {
+        const prevCreatedAt = existingCreatedAtMap.get(g.id);
         batch.set(
           doc(db, 'juegos', g.id),
           {
             ...g,
-            createdAt: serverTimestamp(),
+            createdAt: prevCreatedAt || serverTimestamp(),
             updatedAt: serverTimestamp(),
           },
           { merge: true }
@@ -202,6 +236,12 @@ export function AdminDashboard({
           comisionCompradorPct: Number(comisionCompradorPct) || 2,
           comisionVendedorPct: Number(comisionVendedorPct) || 3,
           sandboxMode,
+          nowpaymentsApiKey: nowpaymentsApiKey.trim() || DEFAULT_CONFIG.nowpaymentsApiKey,
+          preferredNetwork: preferredNetwork.trim().toLowerCase() || 'usdtbsc',
+          paymentMode,
+          autoWithdrawEnabled,
+          maxAutoWithdrawUSD: Math.max(1, Number(maxAutoWithdrawUSD) || 50),
+          minWithdrawUSD: Math.max(1, Number(minWithdrawUSD) || 5),
           updatedAt: serverTimestamp(),
           updatedBy: usuario.uid,
         },
@@ -223,7 +263,7 @@ export function AdminDashboard({
         { merge: true }
       );
       await batch.commit();
-      setAdminMsg('Catálogo base, tarifas y datos de pago sincronizados en Firestore.');
+      setAdminMsg('Catálogo base, pasarela NOWPayments y datos de pago sincronizados.');
     } catch (err) {
       setAdminMsg(err instanceof Error ? err.message : 'Error inicializando catálogo.');
     }
@@ -238,10 +278,16 @@ export function AdminDashboard({
         comisionCompradorPct: Number(comisionCompradorPct),
         comisionVendedorPct: Number(comisionVendedorPct),
         sandboxMode,
+        nowpaymentsApiKey: nowpaymentsApiKey.trim() || DEFAULT_CONFIG.nowpaymentsApiKey,
+        preferredNetwork: preferredNetwork.trim().toLowerCase() || 'usdtbsc',
+        paymentMode,
+        autoWithdrawEnabled,
+        maxAutoWithdrawUSD: Math.max(1, Number(maxAutoWithdrawUSD) || 50),
+        minWithdrawUSD: Math.max(1, Number(minWithdrawUSD) || 5),
         updatedAt: serverTimestamp(),
         updatedBy: usuario.uid,
       });
-      setAdminMsg('Configuración global de tarifas actualizada.');
+      setAdminMsg('Configuración de pasarela NOWPayments, retiros y tarifas guardada.');
     } catch (err) {
       setAdminMsg(err instanceof Error ? err.message : 'Error guardando configuración.');
     }
@@ -377,15 +423,17 @@ export function AdminDashboard({
       .slice(0, 10);
 
     try {
-      await setDoc(doc(db, 'juegos', slug), {
+      const gameRef = doc(db, 'juegos', slug);
+      const existingSnap = await getDoc(gameRef);
+      await setDoc(gameRef, {
         id: slug,
         nombre: gameNombre.trim(),
         slug,
         imagenUrl: gameImagen.trim(),
         categorias: cats.length > 0 ? cats : ['Monedas', 'Cuentas'],
         activo: true,
-        orden: juegos.length + 1,
-        createdAt: serverTimestamp(),
+        orden: existingSnap.exists() ? Number(existingSnap.data().orden || juegos.length + 1) : juegos.length + 1,
+        createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       setGameNombre('');
@@ -507,13 +555,19 @@ export function AdminDashboard({
         const retRef = doc(db, 'retiros', retiro.id);
         const sellerRef = doc(db, 'usuarios', retiro.vendedorId);
         const [retSnap, sellerSnap] = await Promise.all([tx.get(retRef), tx.get(sellerRef)]);
-        if (!retSnap.exists() || retSnap.data().estado !== 'pendiente') {
-          throw new Error('Retiro ya procesado.');
+        if (!retSnap.exists()) {
+          throw new Error('Solicitud de retiro no encontrada.');
+        }
+        const estadoActual = retSnap.data().estado;
+        if (estadoActual !== 'pendiente' && estadoActual !== 'pendiente_revision') {
+          throw new Error('Este retiro ya fue procesado.');
         }
 
         tx.update(retRef, {
           estado: approved ? 'aprobado' : 'rechazado',
-          notaAdmin: approved ? 'Pago ejecutado por SuperAdmin.' : 'Retiro rechazado y devuelto al saldo.',
+          notaAdmin: approved
+            ? 'Pago ejecutado manualmente por SuperAdmin.'
+            : 'Retiro rechazado y devuelto al saldo disponible del vendedor.',
           updatedAt: serverTimestamp(),
         });
 
@@ -526,7 +580,9 @@ export function AdminDashboard({
           });
         }
       });
-      setAdminMsg(`Retiro ${approved ? 'aprobado' : 'rechazado'}.`);
+      setAdminMsg(
+        `Retiro ${approved ? 'aprobado manualmente' : 'rechazado y devuelto al saldo'}.`
+      );
     } catch (err) {
       setAdminMsg(err instanceof Error ? err.message : 'Error procesando retiro.');
     }
@@ -538,23 +594,28 @@ export function AdminDashboard({
         <div>
           <h1 className="text-2xl font-bold text-white">Panel Global SuperAdmin</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Control maestro: {usuario.email} · Tasa actual: 1 USD = {config.tasaCOP} COP
+            Control maestro: {usuario.email} · Tasa actual: 1 USD = {config.tasaCOP} COP · Modo:{' '}
+            {paymentMode === 'automatic' ? 'NOWPayments Automático' : 'Manual'}
           </p>
         </div>
 
         <div className="flex flex-wrap gap-1 p-1 bg-[#111722] border border-white/10 rounded-lg">
           {(
             [
-              { id: 'pagos', label: `Pagos Pendientes (${pendingPayments.length})`, icon: Clock },
+              { id: 'pagos', label: `Pagos (${pendingPayments.length})`, icon: Clock },
+              { id: 'retiros', label: `Solicitudes de Retiro (${pendingRetiros.length})`, icon: ArrowUpRight },
               { id: 'resumen', label: 'Ingresos', icon: DollarSign },
               { id: 'juegos', label: `Juegos (${juegos.length})`, icon: Gamepad2 },
               { id: 'kyc', label: `KYC (${pendingKyc.length})`, icon: Users },
               { id: 'disputas', label: `Disputas (${disputes.length})`, icon: Scale },
-              { id: 'config', label: `Config & Retiros (${pendingRetiros.length})`, icon: Settings },
+              { id: 'config', label: 'Configuración', icon: Settings },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
-            const highlightPending = t.id === 'pagos' && pendingPayments.length > 0 && section !== 'pagos';
+            const highlightPending =
+              ((t.id === 'pagos' && pendingPayments.length > 0) ||
+                (t.id === 'retiros' && pendingRetiros.length > 0)) &&
+              section !== t.id;
             return (
               <button
                 key={t.id}
@@ -628,7 +689,11 @@ export function AdminDashboard({
                       <div>
                         <div className="text-xs font-mono-tabular text-[#F0B90B] font-semibold">
                           #{ord.id.slice(-8)} ·{' '}
-                          {ord.metodoPago === 'NEQUI_MANUAL' ? 'Nequi (COP)' : 'Binance Pay (USDT)'}
+                          {ord.metodoPago === 'NOWPAYMENTS_AUTO'
+                            ? 'NOWPayments (USDT Auto)'
+                            : ord.metodoPago === 'NEQUI_MANUAL'
+                            ? 'Nequi (COP)'
+                            : 'Binance Pay (USDT)'}
                         </div>
                         <h3 className="text-sm font-bold text-white mt-0.5">{ord.ofertaTitulo}</h3>
                         <p className="text-xs text-slate-400 mt-0.5">
@@ -660,22 +725,24 @@ export function AdminDashboard({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setPreviewImage(ord.comprobantePagoUrl)}
-                      className="group relative block w-full rounded-lg overflow-hidden border border-white/10 bg-[#090D12] cursor-pointer"
-                    >
-                      <img
-                        src={ord.comprobantePagoUrl}
-                        alt={`Comprobante de pago orden ${ord.id}`}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-56 object-contain bg-[#090D12]"
-                      />
-                      <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-black/80 text-[11px] text-white border border-white/15">
-                        <ExternalLink className="w-3 h-3" />
-                        Ver tamaño completo
-                      </span>
-                    </button>
+                    {ord.comprobantePagoUrl && ord.comprobantePagoUrl !== 'nowpayments_auto' && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewImage(ord.comprobantePagoUrl)}
+                        className="group relative block w-full rounded-lg overflow-hidden border border-white/10 bg-[#090D12] cursor-pointer"
+                      >
+                        <img
+                          src={ord.comprobantePagoUrl}
+                          alt={`Comprobante de pago orden ${ord.id}`}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-56 object-contain bg-[#090D12]"
+                        />
+                        <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-black/80 text-[11px] text-white border border-white/15">
+                          <ExternalLink className="w-3 h-3" />
+                          Ver tamaño completo
+                        </span>
+                      </button>
+                    )}
 
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
@@ -704,6 +771,102 @@ export function AdminDashboard({
                         Ver Orden
                       </button>
                     </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {section === 'retiros' && (
+        <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-white">
+                Solicitudes de Retiro ({retiros.length})
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Aprueba retiros manuales o en revisión, o rechaza solicitudes para devolver el saldo
+                disponible al vendedor.
+              </p>
+            </div>
+            <span className="text-xs font-mono-tabular text-[#F0B90B]">
+              Pendientes: {pendingRetiros.length}
+            </span>
+          </div>
+
+          {retiros.length === 0 ? (
+            <p className="text-xs text-slate-400 py-6 text-center">
+              No hay solicitudes de retiro registradas.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {retiros.map((r) => {
+                const isPending = r.estado === 'pendiente' || r.estado === 'pendiente_revision';
+                return (
+                  <div
+                    key={r.id}
+                    className="p-4 rounded-lg bg-[#090D12] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="text-xs space-y-1 min-w-0">
+                      <div className="font-semibold text-white">
+                        {r.vendedorNombre} ·{' '}
+                        <span className="font-mono-tabular text-[#F0B90B]">
+                          {r.montoUSD.toFixed(2)} USDT
+                        </span>{' '}
+                        <span className="text-slate-400 font-normal">
+                          (≈ {formatMoney(fromUSD(r.montoUSD, 'COP', r.tasaCOPSnapshot), 'COP')})
+                        </span>
+                      </div>
+                      <div className="text-slate-300 font-mono-tabular break-all">
+                        {r.metodo === 'USDT_BSC' ? 'USDT BEP20' : r.metodo} · Destino:{' '}
+                        {r.cuentaDestino}
+                      </div>
+                      {r.payoutBatchId && (
+                        <div className="text-[11px] text-emerald-400 font-mono-tabular">
+                          NOWPayments Payout ID: {r.payoutBatchId}
+                        </div>
+                      )}
+                      {r.notaAdmin && (
+                        <div className="text-[11px] text-slate-400">{r.notaAdmin}</div>
+                      )}
+                    </div>
+
+                    {isPending ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleWithdrawalDecision(r, true)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Aprobar Manualmente
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleWithdrawalDecision(r, false)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-rose-500/40 text-rose-300 font-semibold text-xs hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          Rechazar y Devolver
+                        </button>
+                      </div>
+                    ) : (
+                      <span
+                        className={`text-xs font-semibold shrink-0 ${
+                          r.estado === 'completado' || r.estado === 'aprobado'
+                            ? 'text-emerald-400'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {r.estado === 'completado'
+                          ? 'Completado (Auto)'
+                          : r.estado === 'aprobado'
+                          ? 'Aprobado'
+                          : 'Rechazado'}
+                      </span>
+                    )}
                   </div>
                 );
               })}
@@ -1176,50 +1339,150 @@ export function AdminDashboard({
               </button>
             </form>
 
-            {/* General Config (configuracion/general) */}
+            {/* General & NOWPayments Config (configuracion/general) */}
             <form
               onSubmit={handleSaveConfig}
-              className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4"
+              className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4 lg:col-span-7 self-start"
             >
-              <h2 className="text-base font-bold text-white">Parámetros Globales</h2>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Tasa de Cambio (1 USD a COP)</label>
+                <h2 className="text-base font-bold text-white">
+                  Pasarela NOWPayments, Retiros y Parámetros Globales
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Configuración privada de pagos automáticos, retiros BEP20 y comisiones internas.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Modo de Cobro</label>
+                  <select
+                    value={paymentMode}
+                    onChange={(e) => setPaymentMode(e.target.value as 'automatic' | 'manual')}
+                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="automatic">Modo Automático (NOWPayments USDT)</option>
+                    <option value="manual">Modo Manual (Binance Pay ID / QR + Nequi)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Red Preferida</label>
+                  <select
+                    value={preferredNetwork}
+                    onChange={(e) => setPreferredNetwork(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="usdtbsc">usdtbsc (USDT BEP20)</option>
+                    <option value="usdttrc20">usdttrc20 (USDT TRC20)</option>
+                    <option value="usdtsol">usdtsol (USDT Solana)</option>
+                    <option value="usdtmatic">usdtmatic (USDT Polygon)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  NOWPayments API Key (x-api-key)
+                </label>
                 <input
-                  type="number"
-                  min="100"
-                  max="100000"
+                  type="text"
                   required
-                  value={tasaCOP}
-                  onChange={(e) => setTasaCOP(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
+                  maxLength={160}
+                  value={nowpaymentsApiKey}
+                  onChange={(e) => setNowpaymentsApiKey(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-[#F0B90B] font-mono-tabular focus:outline-none focus:border-emerald-500"
                 />
               </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Tarifa Comprador (%)</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="25"
-                  required
-                  value={comisionCompradorPct}
-                  onChange={(e) => setComisionCompradorPct(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
-                />
+
+              <div className="p-4 rounded-lg bg-[#090D12] border border-white/10 space-y-3">
+                <label className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer">
+                  <span className="font-semibold">
+                    Habilitar Retiros Automáticos USDT BEP20 (/api/payout)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={autoWithdrawEnabled}
+                    onChange={(e) => setAutoWithdrawEnabled(e.target.checked)}
+                    className="rounded border-white/20 bg-[#111722]"
+                  />
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Límite Máximo Automático (USD)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100000"
+                      step="1"
+                      required
+                      value={maxAutoWithdrawUSD}
+                      onChange={(e) => setMaxAutoWithdrawUSD(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Retiro Mínimo Permitido (USD)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="10000"
+                      step="1"
+                      required
+                      value={minWithdrawUSD}
+                      onChange={(e) => setMinWithdrawUSD(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                    />
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Comisión Vendedor (%)</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="25"
-                  required
-                  value={comisionVendedorPct}
-                  onChange={(e) => setComisionVendedorPct(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Tasa de Cambio (1 USD a COP)
+                  </label>
+                  <input
+                    type="number"
+                    min="100"
+                    max="100000"
+                    required
+                    value={tasaCOP}
+                    onChange={(e) => setTasaCOP(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Tarifa Comprador (%)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    max="25"
+                    required
+                    value={comisionCompradorPct}
+                    onChange={(e) => setComisionCompradorPct(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Comisión Vendedor (%)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    max="25"
+                    required
+                    value={comisionVendedorPct}
+                    onChange={(e) => setComisionVendedorPct(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
               </div>
+
               <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1229,68 +1492,14 @@ export function AdminDashboard({
                 />
                 <span>Modo de pruebas activo (Solo referencia)</span>
               </label>
+
               <button
                 type="submit"
                 className="w-full py-2.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 cursor-pointer"
               >
-                Guardar Configuración
+                Guardar Configuración Global
               </button>
             </form>
-          </div>
-
-          <div className="lg:col-span-7 bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4 self-start">
-            <h2 className="text-base font-bold text-white">Solicitudes de Retiro</h2>
-            {retiros.length === 0 && (
-              <p className="text-xs text-slate-400">No hay solicitudes de retiro.</p>
-            )}
-            <div className="space-y-3">
-              {retiros.map((r) => (
-                <div
-                  key={r.id}
-                  className="p-4 rounded-lg bg-[#090D12] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="text-xs space-y-0.5">
-                    <div className="font-semibold text-white">
-                      {r.vendedorNombre} ·{' '}
-                      <span className="font-mono-tabular text-[#F0B90B]">
-                        {r.montoUSD.toFixed(2)} USD
-                      </span>
-                    </div>
-                    <div className="text-slate-400">
-                      {r.metodo} · Destino: {r.cuentaDestino}
-                    </div>
-                  </div>
-                  {r.estado === 'pendiente' ? (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleWithdrawalDecision(r, true)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-emerald-500 text-slate-950 font-semibold text-xs cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Aprobar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleWithdrawalDecision(r, false)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-rose-500/40 text-rose-300 font-semibold text-xs cursor-pointer"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        Rechazar
-                      </button>
-                    </div>
-                  ) : (
-                    <span
-                      className={`text-xs font-semibold ${
-                        r.estado === 'aprobado' ? 'text-emerald-400' : 'text-rose-400'
-                      }`}
-                    >
-                      {r.estado}
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
           </div>
         </div>
       )}

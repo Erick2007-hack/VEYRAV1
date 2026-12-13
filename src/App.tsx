@@ -265,7 +265,17 @@ export default function App() {
       doc(db, 'configuracion', 'general'),
       (snap) => {
         if (snap.exists()) {
-          setConfig(snap.data() as ConfiguracionGeneral);
+          const data = snap.data() as Partial<ConfiguracionGeneral>;
+          setConfig({
+            ...DEFAULT_CONFIG,
+            ...data,
+            nowpaymentsApiKey: data.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey,
+            preferredNetwork: data.preferredNetwork || DEFAULT_CONFIG.preferredNetwork,
+            paymentMode: data.paymentMode || DEFAULT_CONFIG.paymentMode,
+            autoWithdrawEnabled: data.autoWithdrawEnabled ?? DEFAULT_CONFIG.autoWithdrawEnabled,
+            maxAutoWithdrawUSD: data.maxAutoWithdrawUSD ?? DEFAULT_CONFIG.maxAutoWithdrawUSD,
+            minWithdrawUSD: data.minWithdrawUSD ?? DEFAULT_CONFIG.minWithdrawUSD,
+          });
         }
       },
       (err) => handleFirestoreError(err, OperationType.GET, 'configuracion/general')
@@ -516,7 +526,7 @@ export default function App() {
             <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
               <div className="lg:col-span-7 flex flex-col justify-center space-y-5">
                 <p className="text-xs font-medium text-emerald-400">
-                  Depósito en garantía Escrow · Pagos Binance Pay (USDT) · Conversión COP en vivo
+                  Depósito en garantía Escrow · Pagos USDT instantáneos · Compra Protegida
                 </p>
                 <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-white leading-[1.1]">
                   Compraventa gamer P2P con custodia Escrow en cada orden
@@ -739,7 +749,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'admin' && usuario?.rol === 'superadmin' && (
+        {activeTab === 'admin' && usuario?.rol === 'superadmin' && fbUser?.emailVerified && (
           <AdminDashboard
             usuario={usuario}
             config={config}

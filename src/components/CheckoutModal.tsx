@@ -1,6 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
-import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
-import { Check, CheckCircle2, Copy, Lock, ShieldCheck, Upload, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Loader2,
+  Lock,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Upload,
+  X,
+} from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ConfiguracionGeneral,
@@ -11,7 +23,9 @@ import type {
   Usuario,
 } from '../types';
 import { calculateEscrowBreakdown, formatMoney, fromUSD } from '../utils/currency';
+import { DEFAULT_CONFIG } from '../utils/defaultCatalog';
 import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
+import { playNotificationSound } from '../utils/sound';
 
 interface CheckoutModalProps {
   oferta: Oferta | null;
@@ -23,6 +37,26 @@ interface CheckoutModalProps {
   onRequireAuth: () => void;
   onOrderCreated: (ordenId: string) => void;
 }
+
+interface ActiveAutoOrder {
+  ordenId: string;
+  paymentId: string;
+  payAddress: string;
+  payAmount: number;
+  payCurrency: string;
+  status: string;
+}
+
+const STATUS_DESCRIPTIONS: Record<string, string> = {
+  waiting: 'Esperando depósito en red...',
+  confirming: 'Transacción detectada, confirmando bloques...',
+  confirmed: 'Confirmado en blockchain, liberando Escrow...',
+  finished: 'Pago acreditado exitosamente',
+  sending: 'Procesando liquidación...',
+  partially_paid: 'Pago parcial recibido, verifica el monto exacto',
+  failed: 'Pago fallido',
+  expired: 'Tiempo de pago expirado',
+};
 
 export function CheckoutModal({
   oferta,
@@ -39,9 +73,18 @@ export function CheckoutModal({
   const [metodoPago, setMetodoPago] = useState<MetodoPago>('BINANCE_PAY_MANUAL');
   const [referenciaPago, setReferenciaPago] = useState('');
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
-  const [copiedKey, setCopiedKey] = useState<'binance' | 'nequi' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'binance' | 'nequi' | 'np_addr' | 'np_amt' | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  // NOWPayments live state
+  const [activeAutoOrder, setActiveAutoOrder] = useState<ActiveAutoOrder | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const confirmingOrderRef = useRef(false);
+
+  const isAutoMode = (config.paymentMode || 'automatic') === 'automatic';
+  const activeApiKey = (config.nowpaymentsApiKey || DEFAULT_CONFIG.nowpaymentsApiKey).trim();
+  const activeNetwork = (config.preferredNetwork || 'usdtbsc').trim().toLowerCase();
 
   useEffect(() => {
     if (oferta) {
@@ -52,6 +95,9 @@ export function CheckoutModal({
       setReceiptFile(null);
       setCopiedKey(null);
       setErrorMsg('');
+      setActiveAutoOrder(null);
+      setCheckingStatus(false);
+      confirmingOrderRef.current = false;
     }
   }, [oferta]);
 
@@ -60,11 +106,108 @@ export function CheckoutModal({
     return calculateEscrowBreakdown(oferta.precioBase, oferta.monedaBase, cantidad, config);
   }, [oferta, cantidad, config]);
 
+  const confirmAutoPaymentInFirestore = useCallback(
+    async (ordenId: string, finalStatus: string) => {
+      if (confirmingOrderRef.current) return;
+      confirmingOrderRef.current = true;
+      try {
+        await runTransaction(db, async (tx) => {
+          const ordRef = doc(db, 'ordenes', ordenId);
+          const ordSnap = await tx.get(ordRef);
+          if (!ordSnap.exists()) {
+            throw new Error('Orden no encontrada.');
+          }
+          const ordData = ordSnap.data();
+          if (ordData.estado !== 'verificando_pago') {
+            return;
+          }
+
+          const sellerRef = doc(db, 'usuarios', String(ordData.vendedorId));
+          const sellerSnap = await tx.get(sellerRef);
+          if (!sellerSnap.exists()) {
+            throw new Error('Cuenta del vendedor no encontrada.');
+          }
+
+          const currentRetenido = Number(sellerSnap.data().saldoRetenido || 0);
+          const neto = Number(ordData.montoNetoVendedorUSD || 0);
+
+          tx.update(ordRef, {
+            estado: 'pagado_retenido',
+            nowpaymentsStatus: finalStatus,
+            resolucionAdmin:
+              'Pago confirmado automáticamente por NOWPayments. Saldo retenido en custodia Escrow.',
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.update(sellerRef, {
+            saldoRetenido: Number((currentRetenido + neto).toFixed(4)),
+            lastOrderId: ordenId,
+            updatedAt: serverTimestamp(),
+          });
+        });
+
+        playNotificationSound('order');
+        onOrderCreated(ordenId);
+      } catch (err) {
+        confirmingOrderRef.current = false;
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Error acreditando el pago automático en Escrow.'
+        );
+      }
+    },
+    [onOrderCreated]
+  );
+
+  const pollNowpaymentsStatus = useCallback(
+    async (autoOrd: ActiveAutoOrder) => {
+      if (!activeApiKey) return;
+      setCheckingStatus(true);
+      try {
+        const res = await fetch(`https://api.nowpayments.io/v1/payment/${autoOrd.paymentId}`, {
+          method: 'GET',
+          headers: {
+            'x-api-key': activeApiKey,
+          },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { payment_status?: string };
+        const nextStatus = String(data.payment_status || autoOrd.status).toLowerCase();
+
+        setActiveAutoOrder((prev) =>
+          prev && prev.ordenId === autoOrd.ordenId ? { ...prev, status: nextStatus } : prev
+        );
+
+        if (nextStatus === 'finished' || nextStatus === 'confirmed') {
+          await confirmAutoPaymentInFirestore(autoOrd.ordenId, nextStatus);
+        }
+      } catch {
+        // Silent retry on next 10s interval
+      } finally {
+        setCheckingStatus(false);
+      }
+    },
+    [activeApiKey, confirmAutoPaymentInFirestore]
+  );
+
+  // Live 10-second polling while awaiting NOWPayments blockchain confirmation
+  useEffect(() => {
+    if (!activeAutoOrder) return;
+    if (activeAutoOrder.status === 'finished' || activeAutoOrder.status === 'confirmed') {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      void pollNowpaymentsStatus(activeAutoOrder);
+    }, 10000);
+
+    return () => window.clearInterval(timer);
+  }, [activeAutoOrder, pollNowpaymentsStatus]);
+
   if (!oferta || !breakdown) return null;
 
   const hasNequi = Boolean(paymentConfig.nequiNumero && paymentConfig.nequiNumero.trim().length >= 7);
 
-  const handleCopy = async (text: string, key: 'binance' | 'nequi') => {
+  const handleCopy = async (text: string, key: 'binance' | 'nequi' | 'np_addr' | 'np_amt') => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
@@ -74,27 +217,62 @@ export function CheckoutModal({
     }
   };
 
-  const handleSubmitManualPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleStartAutoPayment = async () => {
     if (!usuario) {
       onRequireAuth();
       return;
     }
+    if (usuario.uid === oferta.vendedorId) {
+      setErrorMsg('No puedes comprar tus propias ofertas.');
+      return;
+    }
+    if (!activeApiKey) {
+      setErrorMsg('La pasarela automática no está configurada por el administrador.');
+      return;
+    }
+
     setErrorMsg('');
-
-    const cleanRef = referenciaPago.trim();
-    if (cleanRef.length < 4) {
-      setErrorMsg('Ingresa el ID de transacción o referencia de al menos 4 caracteres.');
-      return;
-    }
-    if (!receiptFile) {
-      setErrorMsg('Debes subir la captura del comprobante de pago para verificación.');
-      return;
-    }
-
     setSubmitting(true);
     try {
-      const comprobantePagoUrl = await compressImageToBase64(receiptFile);
+      const priceAmountUSD = Number(breakdown.totalPagadoUSD.toFixed(2));
+      const npRes = await fetch('https://api.nowpayments.io/v1/payment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': activeApiKey,
+        },
+        body: JSON.stringify({
+          price_amount: priceAmountUSD,
+          price_currency: 'usd',
+          pay_currency: activeNetwork,
+          order_id: ordenIdDraft,
+          order_description: `${oferta.titulo} x${cantidad}`.slice(0, 120),
+        }),
+      });
+
+      const npData = (await npRes.json().catch(() => ({}))) as {
+        payment_id?: string | number;
+        payment_status?: string;
+        pay_address?: string;
+        pay_amount?: number | string;
+        pay_currency?: string;
+        message?: string;
+      };
+
+      if (!npRes.ok || !npData.payment_id || !npData.pay_address) {
+        throw new Error(
+          npData.message ||
+            'No se pudo generar la orden de pago en NOWPayments. Verifica el monto mínimo o intenta nuevamente.'
+        );
+      }
+
+      const paymentIdStr = String(npData.payment_id);
+      const safeRef =
+        paymentIdStr.length >= 4 ? paymentIdStr.slice(0, 128) : `np_${paymentIdStr}`;
+      const payAddress = String(npData.pay_address);
+      const payAmount = Number(npData.pay_amount) || priceAmountUSD;
+      const payCurrency = String(npData.pay_currency || activeNetwork).toLowerCase();
+      const npStatus = String(npData.payment_status || 'waiting').toLowerCase();
 
       const ofertaRef = doc(db, 'ofertas', oferta.id);
       const ordenRef = doc(db, 'ordenes', ordenIdDraft);
@@ -126,8 +304,139 @@ export function CheckoutModal({
             montoNetoVendedorUSD: breakdown.montoNetoVendedorUSD,
             totalPagadoUSD: breakdown.totalPagadoUSD,
             tasaCOPSnapshot: config.tasaCOP,
+            metodoPago: 'NOWPAYMENTS_AUTO',
+            referenciaPago: safeRef,
+            comprobantePagoUrl: 'nowpayments_auto',
+            nowpaymentsPaymentId: paymentIdStr,
+            nowpaymentsAddress: payAddress,
+            nowpaymentsPayAmount: payAmount,
+            nowpaymentsPayCurrency: payCurrency,
+            nowpaymentsStatus: npStatus,
+            estado: 'verificando_pago',
+            evidenciaEntregaUrl: '',
+            notaEntrega: '',
+            motivoDisputa: '',
+            resolucionAdmin: '',
+            resenado: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.update(ofertaRef, {
+            stock: ofertaData.stock - cantidad,
+            lastOrderId: ordenIdDraft,
+            updatedAt: serverTimestamp(),
+          });
+        });
+      } catch (fsErr) {
+        if (fsErr instanceof Error && fsErr.message.includes('Missing or insufficient permissions')) {
+          handleFirestoreError(fsErr, OperationType.WRITE, `ordenes/${ordenIdDraft}`);
+        }
+        throw fsErr;
+      }
+
+      setActiveAutoOrder({
+        ordenId: ordenIdDraft,
+        paymentId: paymentIdStr,
+        payAddress,
+        payAmount,
+        payCurrency,
+        status: npStatus,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Error generando dirección de depósito USDT.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitManualPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!usuario) {
+      onRequireAuth();
+      return;
+    }
+    if (usuario.uid === oferta.vendedorId) {
+      setErrorMsg('No puedes comprar tus propias ofertas.');
+      return;
+    }
+    setErrorMsg('');
+
+    const cleanRef = referenciaPago.trim();
+    if (cleanRef.length < 4) {
+      setErrorMsg('Ingresa el ID de transacción o referencia de al menos 4 caracteres.');
+      return;
+    }
+    if (!receiptFile) {
+      setErrorMsg('Debes subir la captura del comprobante de pago para verificación.');
+      return;
+    }
+
+    const refKey =
+      cleanRef
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 120) || `ref_${cleanRef.length}`;
+
+    setSubmitting(true);
+    try {
+      const refDoc = doc(db, 'referencias_pago', refKey);
+      const preCheckSnap = await getDoc(refDoc);
+      if (preCheckSnap.exists()) {
+        throw new Error(
+          'Este ID de transacción ya fue utilizado en una orden previa. Verifica tu comprobante.'
+        );
+      }
+
+      const comprobantePagoUrl = await compressImageToBase64(receiptFile);
+
+      const ofertaRef = doc(db, 'ofertas', oferta.id);
+      const ordenRef = doc(db, 'ordenes', ordenIdDraft);
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const [ofertaSnap, refSnap] = await Promise.all([tx.get(ofertaRef), tx.get(refDoc)]);
+          if (!ofertaSnap.exists()) {
+            throw new Error('La oferta ya no está disponible.');
+          }
+          if (refSnap.exists()) {
+            throw new Error(
+              'Este ID de transacción ya fue utilizado en una orden previa. Verifica tu comprobante.'
+            );
+          }
+          const ofertaData = ofertaSnap.data();
+          if (!ofertaData.activa || ofertaData.stock < cantidad) {
+            throw new Error('Stock insuficiente para completar tu pedido.');
+          }
+
+          tx.set(refDoc, {
+            ordenId: ordenIdDraft,
+            compradorId: usuario.uid,
+            createdAt: serverTimestamp(),
+          });
+
+          tx.set(ordenRef, {
+            compradorId: usuario.uid,
+            compradorNombre: usuario.displayName,
+            vendedorId: oferta.vendedorId,
+            vendedorNombre: oferta.vendedorNombre,
+            ofertaId: oferta.id,
+            ofertaTitulo: oferta.titulo,
+            juegoNombre: oferta.juegoNombre,
+            categoria: oferta.categoria,
+            cantidad,
+            precioSubtotalUSD: breakdown.precioSubtotalUSD,
+            comisionCompradorUSD: breakdown.comisionCompradorUSD,
+            comisionVendedorUSD: breakdown.comisionVendedorUSD,
+            montoNetoVendedorUSD: breakdown.montoNetoVendedorUSD,
+            totalPagadoUSD: breakdown.totalPagadoUSD,
+            tasaCOPSnapshot: config.tasaCOP,
             metodoPago,
             referenciaPago: cleanRef,
+            referenciaPagoNorm: refKey,
             comprobantePagoUrl,
             estado: 'verificando_pago',
             evidenciaEntregaUrl: '',
@@ -166,7 +475,10 @@ export function CheckoutModal({
         <div className="flex items-start justify-between gap-4">
           <div>
             <p className="text-xs text-emerald-400 font-medium">
-              Compra Protegida Escrow · Pago Verificado Manualmente
+              Compra Protegida Escrow ·{' '}
+              {isAutoMode
+                ? `Autopago Cripto (${activeNetwork.toUpperCase()})`
+                : 'Pago Verificado Manualmente'}
             </p>
             <h2 className="text-lg font-bold text-white mt-1">{oferta.titulo}</h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -183,208 +495,104 @@ export function CheckoutModal({
           </button>
         </div>
 
-        {/* Quantity selector */}
-        <div className="flex items-center justify-between py-2.5 px-4 rounded-lg bg-[#090D12] border border-white/10">
-          <span className="text-xs text-slate-300">Cantidad (disponible: {oferta.stock})</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setCantidad((q) => Math.max(1, q - 1))}
-              className="w-7 h-7 rounded-md bg-[#161E2E] text-white font-semibold hover:bg-slate-700 cursor-pointer"
-            >
-              -
-            </button>
-            <span className="w-7 text-center font-mono-tabular font-semibold text-sm text-white">
-              {cantidad}
-            </span>
-            <button
-              type="button"
-              onClick={() => setCantidad((q) => Math.min(oferta.stock, q + 1))}
-              className="w-7 h-7 rounded-md bg-[#161E2E] text-white font-semibold hover:bg-slate-700 cursor-pointer"
-            >
-              +
-            </button>
-          </div>
-        </div>
+        {/* Live NOWPayments Deposit Screen */}
+        {activeAutoOrder ? (
+          <div className="space-y-4">
+            <div className="rounded-xl bg-[#090D12] border border-emerald-500/30 p-5 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="w-4 h-4 text-[#F0B90B] animate-spin shrink-0" />
+                  <span className="text-xs font-semibold text-[#F0B90B]">
+                    {STATUS_DESCRIPTIONS[activeAutoOrder.status] ||
+                      `Estado: ${activeAutoOrder.status}`}
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono-tabular text-slate-400">
+                  ID #{activeAutoOrder.paymentId}
+                </span>
+              </div>
 
-        {/* Direct Final Total (no internal commission/FX breakdown) */}
-        <div className="flex items-center justify-between py-3.5 px-4 rounded-xl bg-[#090D12] border border-white/10">
-          <div>
-            <div className="text-xs font-semibold text-white">Total a pagar ({cantidad}x)</div>
-            <div className="text-[11px] text-slate-400">Precio final con Compra Protegida</div>
-          </div>
-          <div className="text-right">
-            <div className="text-xl font-bold text-white font-mono-tabular">
-              {formatMoney(fromUSD(breakdown.totalPagadoUSD, currency, config.tasaCOP), currency)}
-            </div>
-          </div>
-        </div>
-
-        {/* Payment Method Selector */}
-        {hasNequi && (
-          <div className="grid grid-cols-2 gap-2 p-1 bg-[#090D12] border border-white/10 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setMetodoPago('BINANCE_PAY_MANUAL')}
-              className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                metodoPago === 'BINANCE_PAY_MANUAL'
-                  ? 'bg-[#F0B90B] text-slate-950'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Binance Pay (USDT)
-            </button>
-            <button
-              type="button"
-              onClick={() => setMetodoPago('NEQUI_MANUAL')}
-              className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                metodoPago === 'NEQUI_MANUAL'
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Nequi (COP)
-            </button>
-          </div>
-        )}
-
-        {/* Guided Payment Instructions */}
-        <div className="rounded-xl bg-[#090D12] border border-white/10 p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/5 text-xs">
-            <span className="text-slate-400">Monto exacto a transferir:</span>
-            <span className="font-mono-tabular font-bold text-white">
-              {metodoPago === 'BINANCE_PAY_MANUAL'
-                ? `${breakdown.totalPagadoUSD.toFixed(2)} USDT`
-                : formatMoney(fromUSD(breakdown.totalPagadoUSD, 'COP', config.tasaCOP), 'COP')}
-            </span>
-          </div>
-          <p className="text-xs text-slate-300 leading-relaxed">{paymentConfig.instrucciones}</p>
-
-          {metodoPago === 'BINANCE_PAY_MANUAL' ? (
-            <div className="flex flex-col sm:flex-row items-center gap-4">
-              {paymentConfig.imagenQrUrl && (
-                <div className="w-32 h-32 rounded-lg bg-white p-1.5 shrink-0 overflow-hidden">
-                  <img
-                    src={paymentConfig.imagenQrUrl}
-                    alt="QR de Binance Pay"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain"
+              <div className="flex flex-col sm:flex-row items-center gap-5">
+                <div className="bg-white p-2.5 rounded-xl shrink-0">
+                  <QRCodeSVG
+                    value={activeAutoOrder.payAddress}
+                    size={148}
+                    level="M"
+                    includeMargin={false}
                   />
                 </div>
-              )}
 
-              <div className="flex-1 w-full space-y-2">
-                <div className="text-[11px] text-slate-400">Binance Pay ID oficial</div>
-                <div className="flex items-center justify-between gap-2 bg-[#111722] border border-white/10 rounded-lg px-3 py-2.5">
-                  <span className="font-mono-tabular font-bold text-sm text-[#F0B90B] truncate">
-                    {paymentConfig.binancePayId}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(paymentConfig.binancePayId, 'binance')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#F0B90B] text-slate-950 text-xs font-bold hover:bg-[#f5c531] shrink-0 cursor-pointer"
-                  >
-                    {copiedKey === 'binance' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        Copiado
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copiar ID
-                      </>
-                    )}
-                  </button>
+                <div className="flex-1 w-full space-y-3">
+                  <div>
+                    <div className="text-[11px] text-slate-400 mb-1">
+                      Monto exacto a enviar ({activeAutoOrder.payCurrency.toUpperCase()})
+                    </div>
+                    <div className="flex items-center justify-between gap-2 bg-[#111722] border border-white/10 rounded-lg px-3 py-2">
+                      <span className="font-mono-tabular font-bold text-sm text-[#F0B90B]">
+                        {activeAutoOrder.payAmount} {activeAutoOrder.payCurrency.toUpperCase()}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(String(activeAutoOrder.payAmount), 'np_amt')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#F0B90B] text-slate-950 text-[11px] font-bold hover:bg-[#f5c531] shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === 'np_amt' ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Copiar
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] text-slate-400 mb-1">
+                      Dirección de depósito ({activeAutoOrder.payCurrency.toUpperCase()})
+                    </div>
+                    <div className="flex items-center justify-between gap-2 bg-[#111722] border border-white/10 rounded-lg px-3 py-2">
+                      <span className="font-mono-tabular text-xs text-white break-all">
+                        {activeAutoOrder.payAddress}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(activeAutoOrder.payAddress, 'np_addr')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 text-slate-950 text-[11px] font-bold hover:bg-emerald-400 shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === 'np_addr' ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Copiar
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <div className="text-[11px] text-slate-400">
-                Cuenta Nequi ({paymentConfig.nequiTitular || 'Titular verificado'})
-              </div>
-              <div className="flex items-center justify-between gap-2 bg-[#111722] border border-white/10 rounded-lg px-3 py-2.5">
-                <span className="font-mono-tabular font-bold text-sm text-emerald-400">
-                  {paymentConfig.nequiNumero}
-                </span>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5 text-[11px] text-slate-400">
+                <span>Verificando blockchain automáticamente cada 10 segundos...</span>
                 <button
                   type="button"
-                  onClick={() => handleCopy(paymentConfig.nequiNumero, 'nequi')}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-500 text-slate-950 text-xs font-bold hover:bg-emerald-400 shrink-0 cursor-pointer"
+                  disabled={checkingStatus}
+                  onClick={() => void pollNowpaymentsStatus(activeAutoOrder)}
+                  className="inline-flex items-center gap-1 text-emerald-400 hover:underline cursor-pointer disabled:opacity-60"
                 >
-                  {copiedKey === 'nequi' ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      Copiado
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copiar ID
-                    </>
-                  )}
+                  <RefreshCw className={`w-3 h-3 ${checkingStatus ? 'animate-spin' : ''}`} />
+                  Verificar ahora
                 </button>
               </div>
-            </div>
-          )}
-        </div>
-
-        {/* Receipt & Transaction ID Form */}
-        {!usuario ? (
-          <button
-            type="button"
-            onClick={onRequireAuth}
-            className="w-full py-3 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-sm hover:bg-emerald-400 transition-colors cursor-pointer"
-          >
-            Inicia sesión para subir tu comprobante
-          </button>
-        ) : (
-          <form onSubmit={handleSubmitManualPayment} className="space-y-3.5">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                ID de Transacción / Referencia del pago
-              </label>
-              <input
-                type="text"
-                required
-                minLength={4}
-                maxLength={128}
-                value={referenciaPago}
-                onChange={(e) => setReferenciaPago(e.target.value)}
-                placeholder="Ej. 29481048291 o M1234567"
-                className="w-full px-3 py-2.5 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Captura del Comprobante de Pago (obligatoria)
-              </label>
-              <label className="flex items-center gap-3 p-3.5 rounded-lg bg-[#090D12] border border-dashed border-white/20 hover:border-emerald-500/50 cursor-pointer text-xs text-slate-300">
-                <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span className="truncate">
-                  {receiptFile ? receiptFile.name : 'Subir captura de imagen (PNG, JPG o WEBP)'}
-                </span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0] || null;
-                    if (file && !isImageFile(file)) {
-                      e.target.value = '';
-                      setReceiptFile(null);
-                      setErrorMsg(
-                        'Archivo no válido: sube una imagen (PNG, JPG o WEBP) del comprobante.'
-                      );
-                      return;
-                    }
-                    setErrorMsg('');
-                    setReceiptFile(file);
-                  }}
-                  className="hidden"
-                />
-              </label>
             </div>
 
             {errorMsg && (
@@ -394,26 +602,313 @@ export function CheckoutModal({
             )}
 
             <button
-              type="submit"
-              disabled={submitting}
-              className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-sm hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
+              type="button"
+              onClick={() => onOrderCreated(activeAutoOrder.ordenId)}
+              className="w-full py-2.5 px-4 rounded-lg bg-white/5 border border-white/10 text-xs font-semibold text-slate-200 hover:border-emerald-500/40 cursor-pointer"
             >
-              <CheckCircle2 className="w-4 h-4" />
-              {submitting ? 'Procesando comprobante...' : 'Enviar Comprobante y Crear Orden'}
+              Ver estado en Mis Órdenes (el monitoreo continúa activo)
             </button>
+          </div>
+        ) : (
+          <>
+            {/* Quantity selector */}
+            <div className="flex items-center justify-between py-2.5 px-4 rounded-lg bg-[#090D12] border border-white/10">
+              <span className="text-xs text-slate-300">Cantidad (disponible: {oferta.stock})</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCantidad((q) => Math.max(1, q - 1))}
+                  className="w-7 h-7 rounded-md bg-[#161E2E] text-white font-semibold hover:bg-slate-700 cursor-pointer"
+                >
+                  -
+                </button>
+                <span className="w-7 text-center font-mono-tabular font-semibold text-sm text-white">
+                  {cantidad}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCantidad((q) => Math.min(oferta.stock, q + 1))}
+                  className="w-7 h-7 rounded-md bg-[#161E2E] text-white font-semibold hover:bg-slate-700 cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
 
-            <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
-              <Lock className="w-3.5 h-3.5 text-emerald-500" />
-              <span>
-                El SuperAdmin verificará el pago y bloqueará los fondos en Escrow antes de la
-                entrega.
-              </span>
+            {/* Direct Final Total (no internal commission/FX breakdown) */}
+            <div className="flex items-center justify-between py-3.5 px-4 rounded-xl bg-[#090D12] border border-white/10">
+              <div>
+                <div className="text-xs font-semibold text-white">Total a pagar ({cantidad}x)</div>
+                <div className="text-[11px] text-slate-400">Precio final con Compra Protegida</div>
+              </div>
+              <div className="text-right">
+                <div className="text-xl font-bold text-white font-mono-tabular">
+                  {formatMoney(fromUSD(breakdown.totalPagadoUSD, currency, config.tasaCOP), currency)}
+                </div>
+              </div>
             </div>
-            <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Protección total contra fraude</span>
-            </div>
-          </form>
+
+            {isAutoMode ? (
+              <div className="space-y-4">
+                <div className="rounded-xl bg-[#090D12] border border-white/10 p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
+                    <QrCode className="w-4 h-4" />
+                    <span>Checkout Cripto Automático ({activeNetwork.toUpperCase()})</span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Al continuar se generará una dirección única y código QR para enviar{' '}
+                    <span className="font-mono-tabular font-semibold text-white">
+                      {breakdown.totalPagadoUSD.toFixed(2)} USD
+                    </span>{' '}
+                    en <span className="uppercase font-semibold">{activeNetwork}</span>. Tu orden
+                    pasará automáticamente a Escrow en cuanto se confirme en la red.
+                  </p>
+                </div>
+
+                {errorMsg && (
+                  <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+                    {errorMsg}
+                  </div>
+                )}
+
+                {!usuario ? (
+                  <button
+                    type="button"
+                    onClick={onRequireAuth}
+                    className="w-full py-3 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-sm hover:bg-emerald-400 transition-colors cursor-pointer"
+                  >
+                    Inicia sesión para pagar con USDT
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleStartAutoPayment()}
+                    className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-sm hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    {submitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Generando dirección de pago...
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        Pagar Automáticamente con USDT ({activeNetwork.toUpperCase()})
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
+                  <Lock className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>
+                    Confirmación en tiempo real y retención automática Escrow hasta recibir tu pedido.
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Manual Payment Method Selector */}
+                {hasNequi && (
+                  <div className="grid grid-cols-2 gap-2 p-1 bg-[#090D12] border border-white/10 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setMetodoPago('BINANCE_PAY_MANUAL')}
+                      className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                        metodoPago === 'BINANCE_PAY_MANUAL'
+                          ? 'bg-[#F0B90B] text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Binance Pay (USDT)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMetodoPago('NEQUI_MANUAL')}
+                      className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                        metodoPago === 'NEQUI_MANUAL'
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Nequi (COP)
+                    </button>
+                  </div>
+                )}
+
+                {/* Guided Manual Instructions */}
+                <div className="rounded-xl bg-[#090D12] border border-white/10 p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/5 text-xs">
+                    <span className="text-slate-400">Monto exacto a transferir:</span>
+                    <span className="font-mono-tabular font-bold text-white">
+                      {metodoPago === 'BINANCE_PAY_MANUAL'
+                        ? `${breakdown.totalPagadoUSD.toFixed(2)} USDT`
+                        : formatMoney(fromUSD(breakdown.totalPagadoUSD, 'COP', config.tasaCOP), 'COP')}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">{paymentConfig.instrucciones}</p>
+
+                  {metodoPago === 'BINANCE_PAY_MANUAL' ? (
+                    <div className="flex flex-col sm:flex-row items-center gap-4">
+                      {paymentConfig.imagenQrUrl && (
+                        <div className="w-32 h-32 rounded-lg bg-white p-1.5 shrink-0 overflow-hidden">
+                          <img
+                            src={paymentConfig.imagenQrUrl}
+                            alt="QR de Binance Pay"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex-1 w-full space-y-2">
+                        <div className="text-[11px] text-slate-400">Binance Pay ID oficial</div>
+                        <div className="flex items-center justify-between gap-2 bg-[#111722] border border-white/10 rounded-lg px-3 py-2.5">
+                          <span className="font-mono-tabular font-bold text-sm text-[#F0B90B] truncate">
+                            {paymentConfig.binancePayId}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(paymentConfig.binancePayId, 'binance')}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#F0B90B] text-slate-950 text-xs font-bold hover:bg-[#f5c531] shrink-0 cursor-pointer"
+                          >
+                            {copiedKey === 'binance' ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                Copiado
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                Copiar ID
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="text-[11px] text-slate-400">
+                        Cuenta Nequi ({paymentConfig.nequiTitular || 'Titular verificado'})
+                      </div>
+                      <div className="flex items-center justify-between gap-2 bg-[#111722] border border-white/10 rounded-lg px-3 py-2.5">
+                        <span className="font-mono-tabular font-bold text-sm text-emerald-400">
+                          {paymentConfig.nequiNumero}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(paymentConfig.nequiNumero, 'nequi')}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-500 text-slate-950 text-xs font-bold hover:bg-emerald-400 shrink-0 cursor-pointer"
+                        >
+                          {copiedKey === 'nequi' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              Copiado
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copiar ID
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Receipt & Transaction ID Form */}
+                {!usuario ? (
+                  <button
+                    type="button"
+                    onClick={onRequireAuth}
+                    className="w-full py-3 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-sm hover:bg-emerald-400 transition-colors cursor-pointer"
+                  >
+                    Inicia sesión para subir tu comprobante
+                  </button>
+                ) : (
+                  <form onSubmit={handleSubmitManualPayment} className="space-y-3.5">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                        ID de Transacción / Referencia del pago (único por orden)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={4}
+                        maxLength={128}
+                        value={referenciaPago}
+                        onChange={(e) => setReferenciaPago(e.target.value)}
+                        placeholder="Ej. 29481048291 o M1234567"
+                        className="w-full px-3 py-2.5 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                        Captura del Comprobante de Pago (obligatoria)
+                      </label>
+                      <label className="flex items-center gap-3 p-3.5 rounded-lg bg-[#090D12] border border-dashed border-white/20 hover:border-emerald-500/50 cursor-pointer text-xs text-slate-300">
+                        <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span className="truncate">
+                          {receiptFile
+                            ? receiptFile.name
+                            : 'Subir captura de imagen (PNG, JPG o WEBP)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0] || null;
+                            if (file && !isImageFile(file)) {
+                              e.target.value = '';
+                              setReceiptFile(null);
+                              setErrorMsg(
+                                'Archivo no válido: sube una imagen (PNG, JPG o WEBP) del comprobante.'
+                              );
+                              return;
+                            }
+                            setErrorMsg('');
+                            setReceiptFile(file);
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    {errorMsg && (
+                      <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+                        {errorMsg}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-sm hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      {submitting ? 'Procesando comprobante...' : 'Enviar Comprobante y Crear Orden'}
+                    </button>
+
+                    <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
+                      <Lock className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>
+                        El SuperAdmin verificará el pago y bloqueará los fondos en Escrow antes de la
+                        entrega.
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Protección total contra fraude</span>
+                    </div>
+                  </form>
+                )}
+              </>
+            )}
+          </>
         )}
       </div>
     </div>
