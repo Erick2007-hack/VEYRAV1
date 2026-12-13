@@ -1,0 +1,167 @@
+import { useState } from 'react';
+import { MessageSquare, ShieldCheck } from 'lucide-react';
+import type { ConfiguracionGeneral, Moneda, Orden, Usuario } from '../types';
+import { formatMoney, fromUSD } from '../utils/currency';
+
+interface OrdersViewProps {
+  ordenes: Orden[];
+  usuario: Usuario;
+  currency: Moneda;
+  config: ConfiguracionGeneral;
+  onSelectOrder: (ordenId: string) => void;
+}
+
+export function OrdersView({
+  ordenes,
+  usuario,
+  currency,
+  config,
+  onSelectOrder,
+}: OrdersViewProps) {
+  const [filter, setFilter] = useState<'todas' | 'activas' | 'disputa' | 'completadas'>('todas');
+
+  const filtered = ordenes.filter((o) => {
+    if (filter === 'activas') {
+      return (
+        o.estado === 'verificando_pago' ||
+        o.estado === 'pagado_retenido' ||
+        o.estado === 'entregado_por_vendedor'
+      );
+    }
+    if (filter === 'disputa') return o.estado === 'en_disputa';
+    if (filter === 'completadas') {
+      return o.estado === 'completado' || o.estado === 'reembolsado' || o.estado === 'pago_rechazado';
+    }
+    return true;
+  });
+
+  const statusLabel = (estado: Orden['estado']) => {
+    switch (estado) {
+      case 'verificando_pago':
+        return 'Verificando Pago';
+      case 'pagado_retenido':
+        return 'Pagado · En Escrow';
+      case 'entregado_por_vendedor':
+        return 'Entregado · Confirmar';
+      case 'completado':
+        return 'Completado';
+      case 'en_disputa':
+        return 'En Disputa';
+      case 'reembolsado':
+        return 'Reembolsado';
+      case 'pago_rechazado':
+        return 'Pago Rechazado';
+    }
+  };
+
+  return (
+    <section className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Mis Órdenes Escrow</h1>
+          <p className="text-sm text-slate-400 mt-1">
+            Gestiona pagos verificados, entregas, chat en vivo y confirmaciones de recepción.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 p-1 bg-[#111722] border border-white/10 rounded-lg self-start">
+          {(
+            [
+              { id: 'todas', label: 'Todas' },
+              { id: 'activas', label: 'Activas' },
+              { id: 'disputa', label: 'En Disputa' },
+              { id: 'completadas', label: 'Finalizadas' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilter(tab.id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                filter === tab.id
+                  ? 'bg-emerald-500 text-slate-950 font-semibold'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="rounded-xl bg-[#111722] border border-white/10 p-10 text-center space-y-2">
+          <ShieldCheck className="w-8 h-8 text-emerald-500 mx-auto" />
+          <p className="text-sm font-medium text-white">No hay órdenes en esta vista</p>
+          <p className="text-xs text-slate-400">
+            Todas tus compras y ventas protegidas con Escrow aparecerán aquí.
+          </p>
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#111722]">
+          <table className="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-white/10 text-xs text-slate-400">
+                <th className="py-3.5 px-4 font-medium">Orden / Artículo</th>
+                <th className="py-3.5 px-4 font-medium">Rol</th>
+                <th className="py-3.5 px-4 font-medium">Estado Escrow</th>
+                <th className="py-3.5 px-4 font-medium text-right">Monto</th>
+                <th className="py-3.5 px-4 font-medium text-right">Acción</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {filtered.map((ord) => {
+                const isSeller = ord.vendedorId === usuario.uid;
+                const displayUSD = isSeller ? ord.montoNetoVendedorUSD : ord.totalPagadoUSD;
+                return (
+                  <tr key={ord.id} className="hover:bg-white/[0.02]">
+                    <td className="py-3.5 px-4">
+                      <div className="font-medium text-white">{ord.ofertaTitulo}</div>
+                      <div className="text-xs text-slate-400">
+                        {ord.juegoNombre} · #{ord.id.slice(-8)}
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-slate-300">
+                      {isSeller ? `Vendedor (a ${ord.compradorNombre})` : `Comprador (de ${ord.vendedorNombre})`}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs">
+                      <span
+                        className={
+                          ord.estado === 'completado'
+                            ? 'text-emerald-400 font-medium'
+                            : ord.estado === 'en_disputa' || ord.estado === 'pago_rechazado'
+                            ? 'text-rose-400 font-medium'
+                            : 'text-[#F0B90B] font-medium'
+                        }
+                      >
+                        {statusLabel(ord.estado)}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono-tabular text-white font-semibold">
+                      <div>{displayUSD.toFixed(2)} USDT</div>
+                      {currency === 'COP' && (
+                        <div className="text-[11px] text-slate-400 font-normal">
+                          {formatMoney(fromUSD(displayUSD, 'COP', config.tasaCOP), 'COP')}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => onSelectOrder(ord.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs font-medium text-white hover:border-emerald-500/40 cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                        Abrir
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}

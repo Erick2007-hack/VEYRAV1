@@ -1,0 +1,845 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  BadgeCheck,
+  Clock,
+  History,
+  Lock,
+  Plus,
+  ShieldAlert,
+  Trash2,
+  Upload,
+  Wallet,
+} from 'lucide-react';
+import { db, handleFirestoreError, OperationType, storage } from '../firebase';
+import type {
+  CategoriaOferta,
+  ConfiguracionGeneral,
+  Juego,
+  MetodoRetiro,
+  Moneda,
+  Oferta,
+  Orden,
+  Retiro,
+  SolicitudKyc,
+  Usuario,
+} from '../types';
+import { CATEGORIAS_OFERTA } from '../types';
+import { formatMoney, fromUSD } from '../utils/currency';
+
+interface SellerDashboardProps {
+  usuario: Usuario | null;
+  juegos: Juego[];
+  ofertas: Oferta[];
+  sellerOrders: Orden[];
+  config: ConfiguracionGeneral;
+  currency: Moneda;
+  onOpenAuth: () => void;
+}
+
+export function SellerDashboard({
+  usuario,
+  juegos,
+  ofertas,
+  sellerOrders,
+  config,
+  currency,
+  onOpenAuth,
+}: SellerDashboardProps) {
+  // KYC Form state
+  const [nombreCompleto, setNombreCompleto] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
+  const [docFile, setDocFile] = useState<File | null>(null);
+  const [kycRequest, setKycRequest] = useState<SolicitudKyc | null>(null);
+  const [kycLoading, setKycLoading] = useState(false);
+  const [kycError, setKycError] = useState('');
+  const [kycSuccess, setKycSuccess] = useState('');
+
+  // New Offer Form state
+  const [juegoId, setJuegoId] = useState(juegos[0]?.id || '');
+  const [categoria, setCategoria] = useState<CategoriaOferta>('Monedas');
+  const [titulo, setTitulo] = useState('');
+  const [descripcion, setDescripcion] = useState('');
+  const [precioBase, setPrecioBase] = useState('10');
+  const [monedaBase, setMonedaBase] = useState<Moneda>('USD');
+  const [tiempoEntregaMin, setTiempoEntregaMin] = useState('15');
+  const [stock, setStock] = useState('5');
+  const [offerLoading, setOfferLoading] = useState(false);
+  const [offerMsg, setOfferMsg] = useState('');
+
+  // Withdrawals
+  const [retiros, setRetiros] = useState<Retiro[]>([]);
+  const [retiroMontoUSD, setRetiroMontoUSD] = useState('');
+  const [retiroMetodo, setRetiroMetodo] = useState<MetodoRetiro>('BINANCE_USDT');
+  const [retiroCuenta, setRetiroCuenta] = useState('');
+  const [retiroLoading, setRetiroLoading] = useState(false);
+  const [retiroMsg, setRetiroMsg] = useState('');
+
+  useEffect(() => {
+    if (!juegoId && juegos.length > 0) {
+      setJuegoId(juegos[0].id);
+    }
+  }, [juegos, juegoId]);
+
+  useEffect(() => {
+    if (!usuario) return;
+    const unsubKyc = onSnapshot(
+      doc(db, 'solicitudes_kyc', usuario.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setKycRequest(snap.data() as SolicitudKyc);
+        } else {
+          setKycRequest(null);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `solicitudes_kyc/${usuario.uid}`)
+    );
+
+    const retirosQ = query(
+      collection(db, 'retiros'),
+      where('vendedorId', '==', usuario.uid),
+      orderBy('createdAt', 'desc'),
+      limit(20)
+    );
+    const unsubRetiros = onSnapshot(
+      retirosQ,
+      (snap) => {
+        setRetiros(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Retiro, 'id'>) })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'retiros')
+    );
+
+    return () => {
+      unsubKyc();
+      unsubRetiros();
+    };
+  }, [usuario]);
+
+  const canSell = usuario ? usuario.verificado || usuario.rol === 'superadmin' : false;
+  const myOffers = useMemo(
+    () => (usuario ? ofertas.filter((o) => o.vendedorId === usuario.uid) : []),
+    [ofertas, usuario]
+  );
+
+  const walletTransactions = useMemo(() => {
+    const saleItems = sellerOrders
+      .filter((o) => o.estado !== 'pago_rechazado')
+      .map((o) => {
+        let estadoLabel = 'En garantía';
+        let estadoColor = 'text-[#F0B90B]';
+        if (o.estado === 'completado') {
+          estadoLabel = 'Disponible';
+          estadoColor = 'text-emerald-400';
+        } else if (o.estado === 'reembolsado') {
+          estadoLabel = 'Reembolsado';
+          estadoColor = 'text-rose-400';
+        }
+        return {
+          id: `sale-${o.id}`,
+          tipo: 'venta' as const,
+          titulo: o.ofertaTitulo,
+          detalle: `Orden #${o.id.slice(-8)} · Comprador: ${o.compradorNombre}`,
+          montoUSD: o.montoNetoVendedorUSD,
+          signo: '+' as const,
+          estadoLabel,
+          estadoColor,
+          timestampMs: o.createdAt?.toMillis?.() ?? 0,
+        };
+      });
+
+    const withdrawalItems = retiros.map((r) => {
+      let estadoLabel = 'Solicitado';
+      let estadoColor = 'text-[#F0B90B]';
+      if (r.estado === 'aprobado') {
+        estadoLabel = 'Aprobado';
+        estadoColor = 'text-emerald-400';
+      } else if (r.estado === 'rechazado') {
+        estadoLabel = 'Rechazado';
+        estadoColor = 'text-rose-400';
+      }
+      return {
+        id: `ret-${r.id}`,
+        tipo: 'retiro' as const,
+        titulo: `Retiro · ${r.metodo}`,
+        detalle: `Cuenta: ${r.cuentaDestino}`,
+        montoUSD: r.montoUSD,
+        signo: '-' as const,
+        estadoLabel,
+        estadoColor,
+        timestampMs: r.createdAt?.toMillis?.() ?? 0,
+      };
+    });
+
+    return [...saleItems, ...withdrawalItems].sort((a, b) => b.timestampMs - a.timestampMs);
+  }, [sellerOrders, retiros]);
+
+  if (!usuario) {
+    return (
+      <section className="max-w-3xl mx-auto px-4 py-16 text-center space-y-4">
+        <BadgeCheck className="w-10 h-10 text-emerald-400 mx-auto" />
+        <h1 className="text-2xl font-bold text-white">Conviértete en Vendedor Verificado</h1>
+        <p className="text-sm text-slate-400 max-w-md mx-auto">
+          Publica monedas, cuentas, ítems, recargas o servicios de boosting con respaldo Escrow y
+          retiros en USDT o moneda local.
+        </p>
+        <button
+          type="button"
+          onClick={onOpenAuth}
+          className="px-5 py-2.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 transition-colors cursor-pointer"
+        >
+          Iniciar sesión para continuar
+        </button>
+      </section>
+    );
+  }
+
+  const handleSubmitKyc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setKycError('');
+    setKycSuccess('');
+    if (!docFile) {
+      setKycError('Debes subir una foto clara de tu documento de identidad.');
+      return;
+    }
+
+    setKycLoading(true);
+    try {
+      const safeName = docFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const storageRef = ref(storage, `kyc_docs/${usuario.uid}/${Date.now()}_${safeName}`);
+      await uploadBytes(storageRef, docFile);
+      const documentoUrl = await getDownloadURL(storageRef);
+
+      const batch = writeBatch(db);
+      const kycRef = doc(db, 'solicitudes_kyc', usuario.uid);
+      const userRef = doc(db, 'usuarios', usuario.uid);
+
+      if (kycRequest && kycRequest.estado === 'rechazado') {
+        batch.update(kycRef, {
+          nombreCompleto: nombreCompleto.trim(),
+          whatsapp: whatsapp.trim(),
+          documentoUrl,
+          estado: 'pendiente',
+          notaAdmin: '',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(kycRef, {
+          uid: usuario.uid,
+          email: usuario.email,
+          nombreCompleto: nombreCompleto.trim(),
+          whatsapp: whatsapp.trim(),
+          documentoUrl,
+          estado: 'pendiente',
+          notaAdmin: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      batch.update(userRef, {
+        kycEstado: 'pendiente',
+        updatedAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      setKycSuccess('Solicitud KYC enviada. El SuperAdmin la revisará pronto.');
+    } catch (err) {
+      setKycError(err instanceof Error ? err.message : 'Error enviando solicitud KYC.');
+    } finally {
+      setKycLoading(false);
+    }
+  };
+
+  const handleCreateOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOfferMsg('');
+    const selectedGame = juegos.find((j) => j.id === juegoId);
+    if (!selectedGame) {
+      setOfferMsg('Selecciona un juego válido.');
+      return;
+    }
+
+    const numericPrice = Number(precioBase);
+    const numericEta = Math.max(1, Math.floor(Number(tiempoEntregaMin) || 15));
+    const numericStock = Math.max(1, Math.floor(Number(stock) || 1));
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+      setOfferMsg('Ingresa un precio válido mayor a cero.');
+      return;
+    }
+
+    setOfferLoading(true);
+    try {
+      await addDoc(collection(db, 'ofertas'), {
+        vendedorId: usuario.uid,
+        vendedorNombre: usuario.displayName,
+        vendedorVerificado: true,
+        vendedorRating: usuario.calificacionPromedio || 0,
+        juegoId: selectedGame.id,
+        juegoNombre: selectedGame.nombre,
+        categoria,
+        titulo: titulo.trim(),
+        descripcion: descripcion.trim(),
+        precioBase: numericPrice,
+        monedaBase,
+        tiempoEntregaMin: numericEta,
+        stock: numericStock,
+        destacada: false,
+        activa: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setTitulo('');
+      setDescripcion('');
+      setOfferMsg('Oferta publicada en el catálogo.');
+    } catch (err) {
+      setOfferMsg(err instanceof Error ? err.message : 'Error publicando la oferta.');
+    } finally {
+      setOfferLoading(false);
+    }
+  };
+
+  const handleUpdateStock = async (oferta: Oferta, delta: number) => {
+    const nextStock = Math.max(0, oferta.stock + delta);
+    try {
+      await updateDoc(doc(db, 'ofertas', oferta.id), {
+        stock: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `ofertas/${oferta.id}`);
+    }
+  };
+
+  const handleDeleteOffer = async (ofertaId: string) => {
+    try {
+      await deleteDoc(doc(db, 'ofertas', ofertaId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `ofertas/${ofertaId}`);
+    }
+  };
+
+  const handleRequestWithdrawal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRetiroMsg('');
+    const montoUSD = Number(retiroMontoUSD);
+    if (!Number.isFinite(montoUSD) || montoUSD < 1) {
+      setRetiroMsg('El monto mínimo de retiro es 1.00 USD.');
+      return;
+    }
+    if (montoUSD > usuario.saldoDisponible) {
+      setRetiroMsg('Saldo disponible insuficiente.');
+      return;
+    }
+    if (retiroCuenta.trim().length < 4) {
+      setRetiroMsg('Ingresa tu ID de Binance Pay o cuenta destino.');
+      return;
+    }
+
+    setRetiroLoading(true);
+    const retiroId = `ret_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    try {
+      await runTransaction(db, async (tx) => {
+        const userRef = doc(db, 'usuarios', usuario.uid);
+        const retiroRef = doc(db, 'retiros', retiroId);
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists()) throw new Error('Usuario no encontrado.');
+        const currentAvail = Number(userSnap.data().saldoDisponible || 0);
+        if (currentAvail < montoUSD) throw new Error('Saldo disponible insuficiente.');
+
+        tx.set(retiroRef, {
+          vendedorId: usuario.uid,
+          vendedorNombre: usuario.displayName,
+          montoUSD: Number(montoUSD.toFixed(2)),
+          metodo: retiroMetodo,
+          cuentaDestino: retiroCuenta.trim(),
+          tasaCOPSnapshot: config.tasaCOP,
+          montoLocalEstimado:
+            retiroMetodo === 'BINANCE_USDT'
+              ? Number(montoUSD.toFixed(2))
+              : Math.round(montoUSD * config.tasaCOP),
+          estado: 'pendiente',
+          notaAdmin: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.update(userRef, {
+          saldoDisponible: Number((currentAvail - montoUSD).toFixed(4)),
+          lastOrderId: retiroId,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      setRetiroMontoUSD('');
+      setRetiroCuenta('');
+      setRetiroMsg('Solicitud de retiro enviada al SuperAdmin.');
+    } catch (err) {
+      setRetiroMsg(err instanceof Error ? err.message : 'Error solicitando retiro.');
+    } finally {
+      setRetiroLoading(false);
+    }
+  };
+
+  if (!canSell) {
+    return (
+      <section className="max-w-2xl mx-auto px-4 py-10 space-y-6">
+        <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-5">
+          <div className="space-y-1">
+            <h1 className="text-xl font-bold text-white">Verificación KYC para Vendedores</h1>
+            <p className="text-xs text-slate-400">
+              Para proteger a los compradores, verificamos la identidad de cada vendedor antes de
+              habilitar publicaciones. Tu documento se almacena de forma privada.
+            </p>
+          </div>
+
+          {usuario.kycEstado === 'pendiente' && (
+            <div className="p-4 rounded-lg bg-[#F0B90B]/10 border border-[#F0B90B]/30 flex items-start gap-3">
+              <Clock className="w-5 h-5 text-[#F0B90B] shrink-0 mt-0.5" />
+              <div className="text-xs text-slate-200 space-y-1">
+                <div className="font-semibold text-[#F0B90B]">Solicitud en revisión</div>
+                <p>
+                  El SuperAdmin está revisando tu documento. Una vez aprobado, podrás publicar
+                  ofertas y recibir pagos.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {usuario.kycEstado === 'rechazado' && (
+            <div className="p-4 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-start gap-3">
+              <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-slate-200 space-y-1">
+                <div className="font-semibold text-rose-300">Solicitud rechazada</div>
+                <p>{kycRequest?.notaAdmin || 'Documento ilegible o datos incompletos. Puedes reenviar.'}</p>
+              </div>
+            </div>
+          )}
+
+          {(usuario.kycEstado === 'ninguno' || usuario.kycEstado === 'rechazado') && (
+            <form onSubmit={handleSubmitKyc} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Nombre completo (igual al documento)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={120}
+                  value={nombreCompleto}
+                  onChange={(e) => setNombreCompleto(e.target.value)}
+                  placeholder="Ej. Carlos Andrés Ramírez"
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#090D12] border border-white/10 text-sm text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  WhatsApp de contacto (solo visible para administración)
+                </label>
+                <input
+                  type="tel"
+                  required
+                  minLength={7}
+                  maxLength={30}
+                  value={whatsapp}
+                  onChange={(e) => setWhatsapp(e.target.value)}
+                  placeholder="+57 300 123 4567"
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#090D12] border border-white/10 text-sm text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Foto de documento de identidad (Cédula / Pasaporte)
+                </label>
+                <label className="flex items-center gap-3 p-4 rounded-lg bg-[#090D12] border border-dashed border-white/20 hover:border-emerald-500/50 cursor-pointer text-xs text-slate-300">
+                  <Upload className="w-5 h-5 text-emerald-400 shrink-0" />
+                  <span className="truncate">
+                    {docFile ? docFile.name : 'Seleccionar imagen PNG, JPG o WEBP (máx. 5MB)'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {kycError && (
+                <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+                  {kycError}
+                </div>
+              )}
+              {kycSuccess && (
+                <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+                  {kycSuccess}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={kycLoading}
+                className="w-full py-2.5 px-4 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {kycLoading ? 'Subiendo documento privado...' : 'Enviar Solicitud de Verificación'}
+              </button>
+            </form>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+      {/* Wallet summary row */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="bg-[#111722] border border-white/10 rounded-xl p-5 space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Saldo Disponible (Retirable)</span>
+            <Wallet className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="text-2xl font-bold text-white font-mono-tabular">
+            {usuario.saldoDisponible.toFixed(2)} USDT
+          </div>
+          <div className="text-xs text-slate-400 font-mono-tabular">
+            ≈ {formatMoney(fromUSD(usuario.saldoDisponible, currency, config.tasaCOP), currency)}
+          </div>
+        </div>
+
+        <div className="bg-[#111722] border border-white/10 rounded-xl p-5 space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Saldo Retenido en Escrow</span>
+            <Lock className="w-4 h-4 text-[#F0B90B]" />
+          </div>
+          <div className="text-2xl font-bold text-[#F0B90B] font-mono-tabular">
+            {usuario.saldoRetenido.toFixed(2)} USDT
+          </div>
+          <div className="text-xs text-slate-400 font-mono-tabular">
+            ≈ {formatMoney(fromUSD(usuario.saldoRetenido, currency, config.tasaCOP), currency)}
+          </div>
+        </div>
+
+        <div className="bg-[#111722] border border-white/10 rounded-xl p-5 space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Reputación y Ventas</span>
+            <BadgeCheck className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="text-2xl font-bold text-white font-mono-tabular">
+            {usuario.ventasCompletadas} ventas
+          </div>
+          <div className="text-xs text-slate-400 font-mono-tabular">
+            Promedio: {usuario.calificacionPromedio.toFixed(1)} / 5.0 ({usuario.totalResenas} reseñas)
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+        {/* Publish new offer */}
+        <div className="lg:col-span-5 bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
+          <h2 className="text-lg font-bold text-white">Publicar Nueva Oferta</h2>
+          <form onSubmit={handleCreateOffer} className="space-y-3.5">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Juego</label>
+                <select
+                  value={juegoId}
+                  onChange={(e) => setJuegoId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none focus:border-emerald-500"
+                >
+                  {juegos.map((j) => (
+                    <option key={j.id} value={j.id}>
+                      {j.nombre}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Categoría</label>
+                <select
+                  value={categoria}
+                  onChange={(e) => setCategoria(e.target.value as CategoriaOferta)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none focus:border-emerald-500"
+                >
+                  {CATEGORIAS_OFERTA.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Título de la oferta</label>
+              <input
+                type="text"
+                required
+                minLength={4}
+                maxLength={120}
+                value={titulo}
+                onChange={(e) => setTitulo(e.target.value)}
+                placeholder="Ej. 1,000 Robux entrega inmediata"
+                className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Descripción e instrucciones</label>
+              <textarea
+                rows={3}
+                required
+                minLength={10}
+                maxLength={1200}
+                value={descripcion}
+                onChange={(e) => setDescripcion(e.target.value)}
+                placeholder="Detalla servidor, requisitos y método de entrega..."
+                className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="col-span-1 sm:col-span-2">
+                <label className="block text-xs text-slate-400 mb-1">Precio Base</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.1"
+                  required
+                  value={precioBase}
+                  onChange={(e) => setPrecioBase(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Moneda</label>
+                <select
+                  value={monedaBase}
+                  onChange={(e) => setMonedaBase(e.target.value as Moneda)}
+                  className="w-full px-2.5 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none"
+                >
+                  <option value="USD">USD</option>
+                  <option value="COP">COP</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Stock</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="10000"
+                  required
+                  value={stock}
+                  onChange={(e) => setStock(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Entrega estimada (minutos)</label>
+              <input
+                type="number"
+                min="1"
+                max="10080"
+                required
+                value={tiempoEntregaMin}
+                onChange={(e) => setTiempoEntregaMin(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none"
+              />
+            </div>
+
+            {offerMsg && (
+              <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 p-2.5 rounded-lg">
+                {offerMsg}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={offerLoading || juegos.length === 0}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              {offerLoading ? 'Publicando...' : 'Publicar Oferta'}
+            </button>
+          </form>
+        </div>
+
+        {/* My Offers + Withdrawals */}
+        <div className="lg:col-span-7 space-y-6">
+          <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
+            <h2 className="text-lg font-bold text-white">Mis Ofertas ({myOffers.length})</h2>
+            {myOffers.length === 0 ? (
+              <p className="text-xs text-slate-400">Aún no has publicado ofertas.</p>
+            ) : (
+              <div className="divide-y divide-white/5">
+                {myOffers.map((of) => (
+                  <div key={of.id} className="py-3 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-white truncate">{of.titulo}</div>
+                      <div className="text-xs text-slate-400 font-mono-tabular">
+                        {of.juegoNombre} · {of.precioBase} {of.monedaBase} · Stock: {of.stock}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStock(of, -1)}
+                        className="w-7 h-7 rounded bg-[#090D12] border border-white/10 text-xs text-slate-200 hover:border-white/30 cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStock(of, 1)}
+                        className="w-7 h-7 rounded bg-[#090D12] border border-white/10 text-xs text-slate-200 hover:border-white/30 cursor-pointer"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteOffer(of.id)}
+                        aria-label="Eliminar oferta"
+                        className="p-1.5 rounded text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Withdrawal request */}
+          <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
+            <h2 className="text-lg font-bold text-white">Solicitar Retiro</h2>
+            <form onSubmit={handleRequestWithdrawal} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                type="number"
+                step="0.01"
+                min="1"
+                required
+                value={retiroMontoUSD}
+                onChange={(e) => setRetiroMontoUSD(e.target.value)}
+                placeholder="Monto USD"
+                className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none focus:border-emerald-500"
+              />
+              <select
+                value={retiroMetodo}
+                onChange={(e) => setRetiroMetodo(e.target.value as MetodoRetiro)}
+                className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none"
+              >
+                <option value="BINANCE_USDT">Binance Pay (USDT)</option>
+                <option value="NEQUI_COP">Nequi (COP)</option>
+                <option value="BANCOLOMBIA_COP">Bancolombia (COP)</option>
+              </select>
+              <input
+                type="text"
+                required
+                minLength={4}
+                value={retiroCuenta}
+                onChange={(e) => setRetiroCuenta(e.target.value)}
+                placeholder="ID Binance / Cuenta"
+                className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white focus:outline-none focus:border-emerald-500"
+              />
+              <button
+                type="submit"
+                disabled={retiroLoading}
+                className="sm:col-span-3 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#F0B90B] text-slate-950 font-bold text-xs hover:bg-[#f5c531] cursor-pointer"
+              >
+                <ArrowUpRight className="w-4 h-4" />
+                {retiroLoading ? 'Procesando...' : 'Solicitar Retiro'}
+              </button>
+            </form>
+            {retiroMsg && <div className="text-xs text-emerald-300">{retiroMsg}</div>}
+          </div>
+        </div>
+      </div>
+
+      {/* Wallet Transaction History */}
+      <div className="bg-[#111722] border border-white/10 rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <History className="w-5 h-5 text-emerald-400" />
+            <h2 className="text-lg font-bold text-white">Historial de Transacciones de Billetera</h2>
+          </div>
+          <span className="text-xs text-slate-400 font-mono-tabular">
+            {walletTransactions.length} movimientos
+          </span>
+        </div>
+
+        {walletTransactions.length === 0 ? (
+          <p className="text-xs text-slate-400 py-4">
+            Aún no registras ventas ni solicitudes de retiro en tu billetera.
+          </p>
+        ) : (
+          <div className="divide-y divide-white/5">
+            {walletTransactions.map((tx) => (
+              <div
+                key={tx.id}
+                className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                      tx.tipo === 'venta'
+                        ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                        : 'bg-[#F0B90B]/10 border-[#F0B90B]/20 text-[#F0B90B]'
+                    }`}
+                  >
+                    {tx.tipo === 'venta' ? (
+                      <ArrowDownLeft className="w-4 h-4" />
+                    ) : (
+                      <ArrowUpRight className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-white truncate">{tx.titulo}</div>
+                    <div className="text-xs text-slate-400 truncate">{tx.detalle}</div>
+                  </div>
+                </div>
+
+                <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 pl-11 sm:pl-0 shrink-0">
+                  <div
+                    className={`text-sm font-bold font-mono-tabular ${
+                      tx.signo === '+' ? 'text-emerald-400' : 'text-white'
+                    }`}
+                  >
+                    {tx.signo}
+                    {tx.montoUSD.toFixed(2)} USDT
+                    {currency === 'COP' && (
+                      <span className="ml-1.5 text-[11px] font-normal text-slate-400">
+                        ({formatMoney(fromUSD(tx.montoUSD, 'COP', config.tasaCOP), 'COP')})
+                      </span>
+                    )}
+                  </div>
+                  <span className={`text-xs font-medium ${tx.estadoColor}`}>{tx.estadoLabel}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

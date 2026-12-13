@@ -1,0 +1,8 @@
+{
+  "name": "VaultGG",
+  "description": "Marketplace P2P gamer con depósito en garantía Escrow, pagos con Binance Pay (USDT), chat anti-fugas en tiempo real y soporte multi-moneda USD/COP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

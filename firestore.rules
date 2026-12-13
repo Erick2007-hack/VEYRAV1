@@ -1,0 +1,784 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Hardened Primitives
+    // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function approxEqual(a, b) {
+      return a is number && b is number && a >= (b - 0.02) && a <= (b + 0.02);
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.email == 'ericsantiagoenriquezgamboa@gmail.com'
+          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    function getTasaCOP() {
+      return exists(/databases/$(database)/documents/configuracion/general)
+        ? get(/databases/$(database)/documents/configuracion/general).data.tasaCOP
+        : 4200.0;
+    }
+
+    function getBuyerFeePct() {
+      return exists(/databases/$(database)/documents/configuracion/general)
+        ? get(/databases/$(database)/documents/configuracion/general).data.comisionCompradorPct
+        : 2.0;
+    }
+
+    function getSellerFeePct() {
+      return exists(/databases/$(database)/documents/configuracion/general)
+        ? get(/databases/$(database)/documents/configuracion/general).data.comisionVendedorPct
+        : 3.0;
+    }
+
+    // ------------------------------------------------------------------
+    // Validation Blueprints (isValid[Entity])
+    // ------------------------------------------------------------------
+    function isValidConfigGeneral(data) {
+      return data.keys().hasAll(['tasaCOP', 'comisionCompradorPct', 'comisionVendedorPct', 'sandboxMode', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['tasaCOP', 'comisionCompradorPct', 'comisionVendedorPct', 'sandboxMode', 'updatedAt', 'updatedBy'])
+        && data.tasaCOP is number && data.tasaCOP >= 100 && data.tasaCOP <= 100000
+        && data.comisionCompradorPct is number && data.comisionCompradorPct >= 0 && data.comisionCompradorPct <= 25
+        && data.comisionVendedorPct is number && data.comisionVendedorPct >= 0 && data.comisionVendedorPct <= 25
+        && data.sandboxMode is bool
+        && data.updatedAt is timestamp
+        && isValidId(data.updatedBy);
+    }
+
+    function isValidConfigPagos(data) {
+      return data.keys().hasAll(['binancePayId', 'imagenQrUrl', 'nequiNumero', 'nequiTitular', 'instrucciones', 'soporteWhatsapp', 'soporteTelegram', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['binancePayId', 'imagenQrUrl', 'nequiNumero', 'nequiTitular', 'instrucciones', 'soporteWhatsapp', 'soporteTelegram', 'updatedAt', 'updatedBy'])
+        && data.binancePayId is string && data.binancePayId.size() >= 2 && data.binancePayId.size() <= 120
+        && data.imagenQrUrl is string && data.imagenQrUrl.size() <= 1000
+        && data.nequiNumero is string && data.nequiNumero.size() <= 40
+        && data.nequiTitular is string && data.nequiTitular.size() <= 100
+        && data.instrucciones is string && data.instrucciones.size() <= 600
+        && data.soporteWhatsapp is string && data.soporteWhatsapp.size() <= 60
+        && data.soporteTelegram is string && data.soporteTelegram.size() <= 60
+        && data.updatedAt is timestamp
+        && isValidId(data.updatedBy);
+    }
+
+    function isValidJuego(data) {
+      return data.keys().hasAll(['id', 'nombre', 'slug', 'imagenUrl', 'categorias', 'activo', 'orden', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'nombre', 'slug', 'imagenUrl', 'categorias', 'activo', 'orden', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.nombre is string && data.nombre.size() >= 2 && data.nombre.size() <= 80
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 80 && data.slug.matches('^[a-z0-9\\-]+$')
+        && data.imagenUrl is string && data.imagenUrl.size() <= 500
+        && data.categorias is list && data.categorias.size() >= 1 && data.categorias.size() <= 10
+        && data.categorias[0] is string && data.categorias[0].size() <= 40
+        && data.activo is bool
+        && data.orden is number && data.orden >= 0 && data.orden <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsuario(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'rol', 'verificado', 'kycEstado', 'saldoDisponible', 'saldoRetenido', 'calificacionPromedio', 'totalResenas', 'ventasCompletadas', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'rol', 'verificado', 'kycEstado', 'saldoDisponible', 'saldoRetenido', 'calificacionPromedio', 'totalResenas', 'ventasCompletadas', 'online', 'lastOrderId', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.rol in ['comprador', 'vendedor', 'superadmin']
+        && data.verificado is bool
+        && data.kycEstado in ['ninguno', 'pendiente', 'aprobado', 'rechazado']
+        && data.saldoDisponible is number && data.saldoDisponible >= 0 && data.saldoDisponible <= 1000000
+        && data.saldoRetenido is number && data.saldoRetenido >= 0 && data.saldoRetenido <= 1000000
+        && data.calificacionPromedio is number && data.calificacionPromedio >= 0 && data.calificacionPromedio <= 5
+        && data.totalResenas is int && data.totalResenas >= 0 && data.totalResenas <= 1000000
+        && data.ventasCompletadas is int && data.ventasCompletadas >= 0 && data.ventasCompletadas <= 1000000
+        && (!('online' in data) || data.online is bool)
+        && (!('lastOrderId' in data) || isValidId(data.lastOrderId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPerfilPublico(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'photoURL', 'verificado', 'calificacionPromedio', 'totalResenas', 'ventasCompletadas', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'verificado', 'calificacionPromedio', 'totalResenas', 'ventasCompletadas', 'online', 'lastOrderId', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.verificado is bool
+        && data.calificacionPromedio is number && data.calificacionPromedio >= 0 && data.calificacionPromedio <= 5
+        && data.totalResenas is int && data.totalResenas >= 0 && data.totalResenas <= 1000000
+        && data.ventasCompletadas is int && data.ventasCompletadas >= 0 && data.ventasCompletadas <= 1000000
+        && (!('online' in data) || data.online is bool)
+        && (!('lastOrderId' in data) || isValidId(data.lastOrderId))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSolicitudKyc(data) {
+      return data.keys().hasAll(['uid', 'email', 'nombreCompleto', 'whatsapp', 'documentoUrl', 'estado', 'notaAdmin', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'nombreCompleto', 'whatsapp', 'documentoUrl', 'estado', 'notaAdmin', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.nombreCompleto is string && data.nombreCompleto.size() >= 3 && data.nombreCompleto.size() <= 120
+        && data.whatsapp is string && data.whatsapp.size() >= 7 && data.whatsapp.size() <= 30
+        && data.documentoUrl is string && data.documentoUrl.size() >= 10 && data.documentoUrl.size() <= 1000
+        && data.estado in ['pendiente', 'aprobado', 'rechazado']
+        && data.notaAdmin is string && data.notaAdmin.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOferta(data) {
+      return data.keys().hasAll(['vendedorId', 'vendedorNombre', 'vendedorVerificado', 'vendedorRating', 'juegoId', 'juegoNombre', 'categoria', 'titulo', 'descripcion', 'precioBase', 'monedaBase', 'tiempoEntregaMin', 'stock', 'destacada', 'activa', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['vendedorId', 'vendedorNombre', 'vendedorVerificado', 'vendedorRating', 'juegoId', 'juegoNombre', 'categoria', 'titulo', 'descripcion', 'precioBase', 'monedaBase', 'tiempoEntregaMin', 'stock', 'destacada', 'activa', 'lastOrderId', 'createdAt', 'updatedAt'])
+        && isValidId(data.vendedorId)
+        && data.vendedorNombre is string && data.vendedorNombre.size() >= 1 && data.vendedorNombre.size() <= 80
+        && data.vendedorVerificado is bool
+        && data.vendedorRating is number && data.vendedorRating >= 0 && data.vendedorRating <= 5
+        && isValidId(data.juegoId)
+        && data.juegoNombre is string && data.juegoNombre.size() >= 1 && data.juegoNombre.size() <= 80
+        && data.categoria in ['Monedas', 'Cuentas', 'Ítems', 'Recargas', 'Boosting']
+        && data.titulo is string && data.titulo.size() >= 4 && data.titulo.size() <= 120
+        && data.descripcion is string && data.descripcion.size() >= 10 && data.descripcion.size() <= 1200
+        && data.precioBase is number && data.precioBase > 0 && data.precioBase <= 50000000
+        && data.monedaBase in ['USD', 'COP']
+        && data.tiempoEntregaMin is int && data.tiempoEntregaMin >= 1 && data.tiempoEntregaMin <= 10080
+        && data.stock is int && data.stock >= 0 && data.stock <= 100000
+        && data.destacada is bool
+        && data.activa is bool
+        && (!('lastOrderId' in data) || isValidId(data.lastOrderId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrden(data) {
+      return data.keys().hasAll(['compradorId', 'compradorNombre', 'vendedorId', 'vendedorNombre', 'ofertaId', 'ofertaTitulo', 'juegoNombre', 'categoria', 'cantidad', 'precioSubtotalUSD', 'comisionCompradorUSD', 'comisionVendedorUSD', 'montoNetoVendedorUSD', 'totalPagadoUSD', 'tasaCOPSnapshot', 'metodoPago', 'referenciaPago', 'comprobantePagoUrl', 'estado', 'evidenciaEntregaUrl', 'notaEntrega', 'motivoDisputa', 'resolucionAdmin', 'resenado', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['compradorId', 'compradorNombre', 'vendedorId', 'vendedorNombre', 'ofertaId', 'ofertaTitulo', 'juegoNombre', 'categoria', 'cantidad', 'precioSubtotalUSD', 'comisionCompradorUSD', 'comisionVendedorUSD', 'montoNetoVendedorUSD', 'totalPagadoUSD', 'tasaCOPSnapshot', 'metodoPago', 'referenciaPago', 'comprobantePagoUrl', 'estado', 'evidenciaEntregaUrl', 'notaEntrega', 'motivoDisputa', 'resolucionAdmin', 'resenado', 'createdAt', 'updatedAt'])
+        && isValidId(data.compradorId)
+        && data.compradorNombre is string && data.compradorNombre.size() >= 1 && data.compradorNombre.size() <= 80
+        && isValidId(data.vendedorId)
+        && data.compradorId != data.vendedorId
+        && data.vendedorNombre is string && data.vendedorNombre.size() >= 1 && data.vendedorNombre.size() <= 80
+        && isValidId(data.ofertaId)
+        && data.ofertaTitulo is string && data.ofertaTitulo.size() >= 1 && data.ofertaTitulo.size() <= 120
+        && data.juegoNombre is string && data.juegoNombre.size() >= 1 && data.juegoNombre.size() <= 80
+        && data.categoria is string && data.categoria.size() >= 1 && data.categoria.size() <= 40
+        && data.cantidad is int && data.cantidad >= 1 && data.cantidad <= 1000
+        && data.precioSubtotalUSD is number && data.precioSubtotalUSD > 0 && data.precioSubtotalUSD <= 500000
+        && data.comisionCompradorUSD is number && data.comisionCompradorUSD >= 0 && data.comisionCompradorUSD <= 100000
+        && data.comisionVendedorUSD is number && data.comisionVendedorUSD >= 0 && data.comisionVendedorUSD <= 100000
+        && data.montoNetoVendedorUSD is number && data.montoNetoVendedorUSD > 0 && data.montoNetoVendedorUSD <= 500000
+        && data.totalPagadoUSD is number && data.totalPagadoUSD > 0 && data.totalPagadoUSD <= 600000
+        && data.tasaCOPSnapshot is number && data.tasaCOPSnapshot >= 100 && data.tasaCOPSnapshot <= 100000
+        && data.metodoPago in ['BINANCE_PAY_MANUAL', 'NEQUI_MANUAL']
+        && data.referenciaPago is string && data.referenciaPago.size() >= 4 && data.referenciaPago.size() <= 128
+        && data.comprobantePagoUrl is string && data.comprobantePagoUrl.size() >= 10 && data.comprobantePagoUrl.size() <= 1000
+        && data.estado in ['verificando_pago', 'pagado_retenido', 'entregado_por_vendedor', 'completado', 'en_disputa', 'reembolsado', 'pago_rechazado']
+        && data.evidenciaEntregaUrl is string && data.evidenciaEntregaUrl.size() <= 1000
+        && data.notaEntrega is string && data.notaEntrega.size() <= 600
+        && data.motivoDisputa is string && data.motivoDisputa.size() <= 600
+        && data.resolucionAdmin is string && data.resolucionAdmin.size() <= 600
+        && data.resenado is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isSafeChatText(texto) {
+      return texto is string
+        && texto.size() >= 1
+        && texto.size() <= 800
+        && !texto.matches('.*(https?://|www\\.|wa\\.me|t\\.me|discord\\.gg|bit\\.ly).*')
+        && !texto.matches('.*(\\+?[0-9][0-9\\s\\-\\.]{6,}[0-9]).*');
+    }
+
+    function isValidMensaje(data) {
+      return data.keys().hasAll(['ordenId', 'autorId', 'autorNombre', 'autorRol', 'texto', 'createdAt'])
+        && data.keys().hasOnly(['ordenId', 'autorId', 'autorNombre', 'autorRol', 'texto', 'createdAt'])
+        && isValidId(data.ordenId)
+        && isValidId(data.autorId)
+        && data.autorId == request.auth.uid
+        && data.autorNombre is string && data.autorNombre.size() >= 1 && data.autorNombre.size() <= 80
+        && data.autorRol in ['comprador', 'vendedor', 'superadmin']
+        && isSafeChatText(data.texto)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidResena(data) {
+      return data.keys().hasAll(['ordenId', 'ofertaId', 'vendedorId', 'compradorId', 'compradorNombre', 'estrellas', 'comentario', 'createdAt'])
+        && data.keys().hasOnly(['ordenId', 'ofertaId', 'vendedorId', 'compradorId', 'compradorNombre', 'estrellas', 'comentario', 'createdAt'])
+        && isValidId(data.ordenId)
+        && isValidId(data.ofertaId)
+        && isValidId(data.vendedorId)
+        && isValidId(data.compradorId)
+        && data.compradorId == request.auth.uid
+        && data.compradorNombre is string && data.compradorNombre.size() >= 1 && data.compradorNombre.size() <= 80
+        && data.estrellas is int && data.estrellas >= 1 && data.estrellas <= 5
+        && data.comentario is string && data.comentario.size() >= 2 && data.comentario.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIngresoAdmin(data) {
+      return data.keys().hasAll(['ordenId', 'vendedorId', 'compradorId', 'comisionCompradorUSD', 'comisionVendedorUSD', 'totalGananciaUSD', 'createdAt'])
+        && data.keys().hasOnly(['ordenId', 'vendedorId', 'compradorId', 'comisionCompradorUSD', 'comisionVendedorUSD', 'totalGananciaUSD', 'createdAt'])
+        && isValidId(data.ordenId)
+        && isValidId(data.vendedorId)
+        && isValidId(data.compradorId)
+        && data.comisionCompradorUSD is number && data.comisionCompradorUSD >= 0 && data.comisionCompradorUSD <= 100000
+        && data.comisionVendedorUSD is number && data.comisionVendedorUSD >= 0 && data.comisionVendedorUSD <= 100000
+        && data.totalGananciaUSD is number && data.totalGananciaUSD >= 0 && data.totalGananciaUSD <= 200000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRetiro(data) {
+      return data.keys().hasAll(['vendedorId', 'vendedorNombre', 'montoUSD', 'metodo', 'cuentaDestino', 'tasaCOPSnapshot', 'montoLocalEstimado', 'estado', 'notaAdmin', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['vendedorId', 'vendedorNombre', 'montoUSD', 'metodo', 'cuentaDestino', 'tasaCOPSnapshot', 'montoLocalEstimado', 'estado', 'notaAdmin', 'createdAt', 'updatedAt'])
+        && isValidId(data.vendedorId)
+        && data.vendedorNombre is string && data.vendedorNombre.size() >= 1 && data.vendedorNombre.size() <= 80
+        && data.montoUSD is number && data.montoUSD >= 1 && data.montoUSD <= 100000
+        && data.metodo in ['BINANCE_USDT', 'NEQUI_COP', 'BANCOLOMBIA_COP']
+        && data.cuentaDestino is string && data.cuentaDestino.size() >= 4 && data.cuentaDestino.size() <= 140
+        && data.tasaCOPSnapshot is number && data.tasaCOPSnapshot >= 100 && data.tasaCOPSnapshot <= 100000
+        && data.montoLocalEstimado is number && data.montoLocalEstimado >= 0
+        && data.estado in ['pendiente', 'aprobado', 'rechazado']
+        && data.notaAdmin is string && data.notaAdmin.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRegistry(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Collections
+    // ------------------------------------------------------------------
+
+    // 1. Configuracion Global (general & pagos: lectura pública, escritura solo SuperAdmin)
+    match /configuracion/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if true;
+      allow create, update: if isValidId(configId)
+        && isSuperAdmin()
+        && incoming().updatedAt == request.time
+        && incoming().updatedBy == request.auth.uid
+        && (
+          (configId == 'general' && isValidConfigGeneral(incoming()))
+          || (configId == 'pagos' && isValidConfigPagos(incoming()))
+        );
+      allow delete: if false;
+    }
+
+    // 2. Juegos y Categorias
+    match /juegos/{juegoId} {
+      allow get: if isValidId(juegoId);
+      allow list: if true;
+      allow create: if isValidId(juegoId)
+        && isSuperAdmin()
+        && isValidJuego(incoming())
+        && incoming().id == juegoId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(juegoId)
+        && isSuperAdmin()
+        && isValidJuego(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(juegoId) && isSuperAdmin();
+    }
+
+    // 3. Admins Registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(uid)
+        && isSuperAdmin()
+        && isValidAdminRegistry(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    // 4. Usuarios (Blindaje estricto de saldos y roles)
+    match /usuarios/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUsuario(incoming())
+        && incoming().uid == uid
+        && incoming().verificado == false
+        && incoming().kycEstado == 'ninguno'
+        && incoming().saldoDisponible == 0
+        && incoming().saldoRetenido == 0
+        && incoming().calificacionPromedio == 0
+        && incoming().totalResenas == 0
+        && incoming().ventasCompletadas == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().rol == 'comprador'
+          || (
+            incoming().rol == 'superadmin'
+            && request.auth.token.email_verified == true
+            && request.auth.token.email == 'ericsantiagoenriquezgamboa@gmail.com'
+          )
+        );
+
+      allow update: if isValidId(uid)
+        && isSignedIn()
+        && isValidUsuario(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: SuperAdmin (aprueba pagos -> acredita saldoRetenido, aprueba KYC, resuelve disputas)
+          isSuperAdmin()
+          // Tier 2a: Edición de perfil propio (bloquea saldos, rol y verificado)
+          || (
+            isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          )
+          // Tier 2b: Solicitud KYC atómica
+          || (
+            isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['kycEstado', 'updatedAt'])
+            && incoming().kycEstado == 'pendiente'
+            && existing().kycEstado in ['ninguno', 'rechazado']
+            && existsAfter(/databases/$(database)/documents/solicitudes_kyc/$(uid))
+            && getAfter(/databases/$(database)/documents/solicitudes_kyc/$(uid)).data.estado == 'pendiente'
+          )
+          // Tier 2c: Liberación atómica Escrow cuando el comprador confirma recepción
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['saldoRetenido', 'saldoDisponible', 'ventasCompletadas', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.vendedorId == uid
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'entregado_por_vendedor'
+            && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'completado'
+            && existsAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId))
+            && approxEqual(
+              incoming().saldoRetenido,
+              existing().saldoRetenido - get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.montoNetoVendedorUSD
+            )
+            && approxEqual(
+              incoming().saldoDisponible,
+              existing().saldoDisponible + get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.montoNetoVendedorUSD
+            )
+            && incoming().ventasCompletadas == existing().ventasCompletadas + 1
+          )
+          // Tier 2d: Actualización atómica de calificación al publicar reseña 1:1
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['calificacionPromedio', 'totalResenas', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && !exists(/databases/$(database)/documents/resenas/$(incoming().lastOrderId))
+            && getAfter(/databases/$(database)/documents/resenas/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/resenas/$(incoming().lastOrderId)).data.vendedorId == uid
+            && incoming().totalResenas == existing().totalResenas + 1
+          )
+          // Tier 2e: Descuento atómico al solicitar retiro (solo vendedor verificado dueño)
+          || (
+            isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['saldoDisponible', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && !exists(/databases/$(database)/documents/retiros/$(incoming().lastOrderId))
+            && getAfter(/databases/$(database)/documents/retiros/$(incoming().lastOrderId)).data.vendedorId == uid
+            && getAfter(/databases/$(database)/documents/retiros/$(incoming().lastOrderId)).data.estado == 'pendiente'
+            && approxEqual(
+              incoming().saldoDisponible,
+              existing().saldoDisponible - getAfter(/databases/$(database)/documents/retiros/$(incoming().lastOrderId)).data.montoUSD
+            )
+          )
+          // Tier 2f: Estado en línea en tiempo real del usuario dueño
+          || (
+            isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['online', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 5. Perfiles Publicos
+    match /perfiles_publicos/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if true;
+
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidPerfilPublico(incoming())
+        && incoming().uid == uid
+        && incoming().verificado == false
+        && incoming().calificacionPromedio == 0
+        && incoming().totalResenas == 0
+        && incoming().ventasCompletadas == 0
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(uid)
+        && isSignedIn()
+        && isValidPerfilPublico(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['ventasCompletadas', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.vendedorId == uid
+            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'entregado_por_vendedor'
+            && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'completado'
+            && incoming().ventasCompletadas == existing().ventasCompletadas + 1
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['calificacionPromedio', 'totalResenas', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && !exists(/databases/$(database)/documents/resenas/$(incoming().lastOrderId))
+            && getAfter(/databases/$(database)/documents/resenas/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/resenas/$(incoming().lastOrderId)).data.vendedorId == uid
+            && incoming().totalResenas == existing().totalResenas + 1
+          )
+          || (
+            isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['online', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 6. Solicitudes KYC
+    match /solicitudes_kyc/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+      allow list: if isSuperAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidSolicitudKyc(incoming())
+        && incoming().uid == uid
+        && incoming().estado == 'pendiente'
+        && incoming().notaAdmin == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(uid)
+        && isSignedIn()
+        && isValidSolicitudKyc(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            isOwner(uid)
+            && existing().estado == 'rechazado'
+            && incoming().estado == 'pendiente'
+            && incoming().notaAdmin == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nombreCompleto', 'whatsapp', 'documentoUrl', 'estado', 'notaAdmin', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 7. Ofertas
+    match /ofertas/{ofertaId} {
+      allow get: if isValidId(ofertaId);
+      allow list: if true;
+
+      allow create: if isValidId(ofertaId)
+        && isSignedIn()
+        && isValidOferta(incoming())
+        && incoming().vendedorId == request.auth.uid
+        && incoming().vendedorVerificado == true
+        && exists(/databases/$(database)/documents/juegos/$(incoming().juegoId))
+        && (
+          isSuperAdmin()
+          || (
+            get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.verificado == true
+            && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol in ['vendedor', 'superadmin']
+            && incoming().destacada == false
+          )
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(ofertaId)
+        && isSignedIn()
+        && isValidOferta(incoming())
+        && incoming().vendedorId == existing().vendedorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            existing().vendedorId == request.auth.uid
+            && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.verificado == true
+            && incoming().destacada == existing().destacada
+            && incoming().diff(existing()).affectedKeys().hasOnly(['juegoId', 'juegoNombre', 'categoria', 'titulo', 'descripcion', 'precioBase', 'monedaBase', 'tiempoEntregaMin', 'stock', 'activa', 'updatedAt'])
+          )
+          // Reserva atómica de stock al crear orden en estado verificando_pago
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && !exists(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId))
+            && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.ofertaId == ofertaId
+            && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'verificando_pago'
+            && incoming().stock == existing().stock - getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.cantidad
+            && incoming().stock >= 0
+          )
+        );
+
+      allow delete: if isValidId(ofertaId)
+        && (isSuperAdmin() || (isSignedIn() && existing().vendedorId == request.auth.uid));
+    }
+
+    // 8. Ordenes (Verificación manual por SuperAdmin -> Escrow -> Entrega -> Completado)
+    match /ordenes/{ordenId} {
+      allow get: if isValidId(ordenId)
+        && (isSuperAdmin() || (isSignedIn() && (existing().compradorId == request.auth.uid || existing().vendedorId == request.auth.uid)));
+      allow list: if isSuperAdmin()
+        || (isSignedIn() && (resource.data.compradorId == request.auth.uid || resource.data.vendedorId == request.auth.uid));
+
+      // Al crear, la orden DEBE nacer en estado 'verificando_pago' (nunca pagado_retenido)
+      allow create: if isValidId(ordenId)
+        && isSignedIn()
+        && isValidOrden(incoming())
+        && incoming().compradorId == request.auth.uid
+        && incoming().estado == 'verificando_pago'
+        && incoming().evidenciaEntregaUrl == ''
+        && incoming().notaEntrega == ''
+        && incoming().motivoDisputa == ''
+        && incoming().resolucionAdmin == ''
+        && incoming().resenado == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/ofertas/$(incoming().ofertaId))
+        && get(/databases/$(database)/documents/ofertas/$(incoming().ofertaId)).data.activa == true
+        && get(/databases/$(database)/documents/ofertas/$(incoming().ofertaId)).data.vendedorId == incoming().vendedorId
+        && get(/databases/$(database)/documents/ofertas/$(incoming().ofertaId)).data.stock >= incoming().cantidad
+        && approxEqual(
+          incoming().precioSubtotalUSD,
+          (
+            get(/databases/$(database)/documents/ofertas/$(incoming().ofertaId)).data.monedaBase == 'USD'
+              ? get(/databases/$(database)/documents/ofertas/$(incoming().ofertaId)).data.precioBase
+              : (get(/databases/$(database)/documents/ofertas/$(incoming().ofertaId)).data.precioBase / getTasaCOP())
+          ) * incoming().cantidad
+        )
+        && approxEqual(incoming().comisionCompradorUSD, incoming().precioSubtotalUSD * (getBuyerFeePct() / 100.0))
+        && approxEqual(incoming().comisionVendedorUSD, incoming().precioSubtotalUSD * (getSellerFeePct() / 100.0))
+        && approxEqual(incoming().montoNetoVendedorUSD, incoming().precioSubtotalUSD - incoming().comisionVendedorUSD)
+        && approxEqual(incoming().totalPagadoUSD, incoming().precioSubtotalUSD + incoming().comisionCompradorUSD)
+        && getAfter(/databases/$(database)/documents/ofertas/$(incoming().ofertaId)).data.lastOrderId == ordenId;
+
+      allow update: if isValidId(ordenId)
+        && isSignedIn()
+        && isValidOrden(incoming())
+        && incoming().compradorId == existing().compradorId
+        && incoming().vendedorId == existing().vendedorId
+        && incoming().ofertaId == existing().ofertaId
+        && incoming().cantidad == existing().cantidad
+        && incoming().precioSubtotalUSD == existing().precioSubtotalUSD
+        && incoming().comisionCompradorUSD == existing().comisionCompradorUSD
+        && incoming().comisionVendedorUSD == existing().comisionVendedorUSD
+        && incoming().montoNetoVendedorUSD == existing().montoNetoVendedorUSD
+        && incoming().totalPagadoUSD == existing().totalPagadoUSD
+        && incoming().referenciaPago == existing().referenciaPago
+        && incoming().comprobantePagoUrl == existing().comprobantePagoUrl
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // SuperAdmin: Aprobar o rechazar pagos pendientes, o moderar disputas
+          (
+            isSuperAdmin()
+            && (
+              (existing().estado == 'verificando_pago' && incoming().estado in ['pagado_retenido', 'pago_rechazado'])
+              || (existing().estado in ['pagado_retenido', 'entregado_por_vendedor', 'en_disputa'] && incoming().estado in ['completado', 'reembolsado'])
+            )
+          )
+          // Vendedor: Entregar orden ya aprobada (pagado_retenido -> entregado_por_vendedor)
+          || (
+            existing().vendedorId == request.auth.uid
+            && existing().estado == 'pagado_retenido'
+            && incoming().estado == 'entregado_por_vendedor'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'evidenciaEntregaUrl', 'notaEntrega', 'updatedAt'])
+          )
+          // Comprador: Confirmar recepción y liberar saldo Escrow
+          || (
+            existing().compradorId == request.auth.uid
+            && existing().estado == 'entregado_por_vendedor'
+            && incoming().estado == 'completado'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/ingresos_admin/$(ordenId))
+            && approxEqual(
+              getAfter(/databases/$(database)/documents/usuarios/$(existing().vendedorId)).data.saldoDisponible,
+              get(/databases/$(database)/documents/usuarios/$(existing().vendedorId)).data.saldoDisponible + existing().montoNetoVendedorUSD
+            )
+          )
+          // Comprador: Abrir disputa sobre orden pagada/entregada
+          || (
+            existing().compradorId == request.auth.uid
+            && existing().estado in ['pagado_retenido', 'entregado_por_vendedor']
+            && incoming().estado == 'en_disputa'
+            && incoming().motivoDisputa.size() >= 5
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'motivoDisputa', 'updatedAt'])
+          )
+          // Comprador: Marcar reseña enviada 1:1
+          || (
+            existing().compradorId == request.auth.uid
+            && existing().estado == 'completado'
+            && existing().resenado == false
+            && incoming().estado == 'completado'
+            && incoming().resenado == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['resenado', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/resenas/$(ordenId))
+          )
+        );
+
+      allow delete: if false;
+
+      // 8b. Chat en tiempo real dentro de cada orden
+      match /mensajes/{mensajeId} {
+        allow get: if isValidId(ordenId) && isValidId(mensajeId) && isSignedIn() && (
+          isSuperAdmin()
+          || get(/databases/$(database)/documents/ordenes/$(ordenId)).data.compradorId == request.auth.uid
+          || get(/databases/$(database)/documents/ordenes/$(ordenId)).data.vendedorId == request.auth.uid
+        );
+        allow list: if isValidId(ordenId) && isSignedIn() && (
+          isSuperAdmin()
+          || get(/databases/$(database)/documents/ordenes/$(ordenId)).data.compradorId == request.auth.uid
+          || get(/databases/$(database)/documents/ordenes/$(ordenId)).data.vendedorId == request.auth.uid
+        );
+        allow create: if isValidId(ordenId)
+          && isValidId(mensajeId)
+          && isSignedIn()
+          && isValidMensaje(incoming())
+          && incoming().ordenId == ordenId
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.estado in ['verificando_pago', 'pagado_retenido', 'entregado_por_vendedor', 'en_disputa']
+          && (
+            isSuperAdmin()
+            || get(/databases/$(database)/documents/ordenes/$(ordenId)).data.compradorId == request.auth.uid
+            || get(/databases/$(database)/documents/ordenes/$(ordenId)).data.vendedorId == request.auth.uid
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // 9. Resenas
+    match /resenas/{ordenId} {
+      allow get: if isValidId(ordenId);
+      allow list: if true;
+      allow create: if isValidId(ordenId)
+        && isSignedIn()
+        && isValidResena(incoming())
+        && incoming().ordenId == ordenId
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/ordenes/$(ordenId))
+        && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.estado == 'completado'
+        && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.resenado == false
+        && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.compradorId == request.auth.uid
+        && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.vendedorId == incoming().vendedorId
+        && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.ofertaId == incoming().ofertaId
+        && getAfter(/databases/$(database)/documents/ordenes/$(ordenId)).data.resenado == true;
+      allow update, delete: if false;
+    }
+
+    // 10. Ingresos Admin
+    match /ingresos_admin/{ordenId} {
+      allow get: if isValidId(ordenId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(ordenId)
+        && isSignedIn()
+        && isValidIngresoAdmin(incoming())
+        && incoming().ordenId == ordenId
+        && incoming().createdAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            exists(/databases/$(database)/documents/ordenes/$(ordenId))
+            && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.compradorId == request.auth.uid
+            && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.estado == 'entregado_por_vendedor'
+            && getAfter(/databases/$(database)/documents/ordenes/$(ordenId)).data.estado == 'completado'
+            && incoming().vendedorId == get(/databases/$(database)/documents/ordenes/$(ordenId)).data.vendedorId
+            && incoming().compradorId == get(/databases/$(database)/documents/ordenes/$(ordenId)).data.compradorId
+            && approxEqual(incoming().comisionCompradorUSD, get(/databases/$(database)/documents/ordenes/$(ordenId)).data.comisionCompradorUSD)
+            && approxEqual(incoming().comisionVendedorUSD, get(/databases/$(database)/documents/ordenes/$(ordenId)).data.comisionVendedorUSD)
+            && approxEqual(incoming().totalGananciaUSD, incoming().comisionCompradorUSD + incoming().comisionVendedorUSD)
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    // 11. Retiros
+    match /retiros/{retiroId} {
+      allow get: if isValidId(retiroId)
+        && (isSuperAdmin() || (isSignedIn() && existing().vendedorId == request.auth.uid));
+      allow list: if isSuperAdmin()
+        || (isSignedIn() && resource.data.vendedorId == request.auth.uid);
+
+      allow create: if isValidId(retiroId)
+        && isSignedIn()
+        && isValidRetiro(incoming())
+        && incoming().vendedorId == request.auth.uid
+        && incoming().estado == 'pendiente'
+        && incoming().notaAdmin == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.verificado == true
+        && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible >= incoming().montoUSD
+        && approxEqual(
+          getAfter(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible,
+          get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible - incoming().montoUSD
+        );
+
+      allow update: if isValidId(retiroId)
+        && isSuperAdmin()
+        && isValidRetiro(incoming())
+        && existing().estado == 'pendiente'
+        && incoming().estado in ['aprobado', 'rechazado']
+        && incoming().vendedorId == existing().vendedorId
+        && incoming().montoUSD == existing().montoUSD
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+  }
+}

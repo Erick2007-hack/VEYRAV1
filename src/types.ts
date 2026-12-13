@@ -1,0 +1,217 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export const SUPERADMIN_EMAIL = 'ericsantiagoenriquezgamboa@gmail.com';
+
+export type Moneda = 'USD' | 'COP';
+export type RolUsuario = 'comprador' | 'vendedor' | 'superadmin';
+export type KycEstado = 'ninguno' | 'pendiente' | 'aprobado' | 'rechazado';
+export type CategoriaOferta = 'Monedas' | 'Cuentas' | 'Ítems' | 'Recargas' | 'Boosting';
+export type EstadoOrden =
+  | 'verificando_pago'
+  | 'pagado_retenido'
+  | 'entregado_por_vendedor'
+  | 'completado'
+  | 'en_disputa'
+  | 'reembolsado'
+  | 'pago_rechazado';
+export type MetodoPago = 'BINANCE_PAY_MANUAL' | 'NEQUI_MANUAL';
+export type MetodoRetiro = 'BINANCE_USDT' | 'NEQUI_COP' | 'BANCOLOMBIA_COP';
+export type EstadoRetiro = 'pendiente' | 'aprobado' | 'rechazado';
+
+export const CATEGORIAS_OFERTA: CategoriaOferta[] = [
+  'Monedas',
+  'Cuentas',
+  'Ítems',
+  'Recargas',
+  'Boosting',
+];
+
+export const FIELD_LIMITS = {
+  TITULO_MIN: 4,
+  TITULO_MAX: 120,
+  DESC_MIN: 10,
+  DESC_MAX: 1200,
+  NOMBRE_MAX: 80,
+  CHAT_MAX: 800,
+  RESENA_MAX: 500,
+  DISPUTA_MIN: 5,
+  DISPUTA_MAX: 600,
+  ID_REGEX: /^[a-zA-Z0-9_-]+$/,
+};
+
+export interface ConfiguracionGeneral {
+  tasaCOP: number;
+  comisionCompradorPct: number;
+  comisionVendedorPct: number;
+  sandboxMode: boolean;
+  updatedAt?: Timestamp;
+  updatedBy?: string;
+}
+
+export interface ConfiguracionPagos {
+  binancePayId: string;
+  imagenQrUrl: string;
+  nequiNumero: string;
+  nequiTitular: string;
+  instrucciones: string;
+  soporteWhatsapp: string;
+  soporteTelegram: string;
+  updatedAt?: Timestamp;
+  updatedBy?: string;
+}
+
+export interface Juego {
+  id: string;
+  nombre: string;
+  slug: string;
+  imagenUrl: string;
+  categorias: string[];
+  activo: boolean;
+  orden: number;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface Usuario {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  rol: RolUsuario;
+  verificado: boolean;
+  kycEstado: KycEstado;
+  saldoDisponible: number;
+  saldoRetenido: number;
+  calificacionPromedio: number;
+  totalResenas: number;
+  ventasCompletadas: number;
+  online?: boolean;
+  lastOrderId?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PerfilPublico {
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  verificado: boolean;
+  calificacionPromedio: number;
+  totalResenas: number;
+  ventasCompletadas: number;
+  online?: boolean;
+  lastOrderId?: string;
+  updatedAt?: Timestamp;
+}
+
+export interface SolicitudKyc {
+  uid: string;
+  email: string;
+  nombreCompleto: string;
+  whatsapp: string;
+  documentoUrl: string;
+  estado: 'pendiente' | 'aprobado' | 'rechazado';
+  notaAdmin: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface Oferta {
+  id: string;
+  vendedorId: string;
+  vendedorNombre: string;
+  vendedorVerificado: boolean;
+  vendedorRating: number;
+  juegoId: string;
+  juegoNombre: string;
+  categoria: CategoriaOferta;
+  titulo: string;
+  descripcion: string;
+  precioBase: number;
+  monedaBase: Moneda;
+  tiempoEntregaMin: number;
+  stock: number;
+  destacada: boolean;
+  activa: boolean;
+  lastOrderId?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface Orden {
+  id: string;
+  compradorId: string;
+  compradorNombre: string;
+  vendedorId: string;
+  vendedorNombre: string;
+  ofertaId: string;
+  ofertaTitulo: string;
+  juegoNombre: string;
+  categoria: string;
+  cantidad: number;
+  precioSubtotalUSD: number;
+  comisionCompradorUSD: number;
+  comisionVendedorUSD: number;
+  montoNetoVendedorUSD: number;
+  totalPagadoUSD: number;
+  tasaCOPSnapshot: number;
+  metodoPago: MetodoPago;
+  referenciaPago: string;
+  comprobantePagoUrl: string;
+  estado: EstadoOrden;
+  evidenciaEntregaUrl: string;
+  notaEntrega: string;
+  motivoDisputa: string;
+  resolucionAdmin: string;
+  resenado: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface MensajeOrden {
+  id: string;
+  ordenId: string;
+  autorId: string;
+  autorNombre: string;
+  autorRol: RolUsuario;
+  texto: string;
+  createdAt?: Timestamp;
+}
+
+export interface Resena {
+  id: string;
+  ordenId: string;
+  ofertaId: string;
+  vendedorId: string;
+  compradorId: string;
+  compradorNombre: string;
+  estrellas: number;
+  comentario: string;
+  createdAt?: Timestamp;
+}
+
+export interface IngresoAdmin {
+  id: string;
+  ordenId: string;
+  vendedorId: string;
+  compradorId: string;
+  comisionCompradorUSD: number;
+  comisionVendedorUSD: number;
+  totalGananciaUSD: number;
+  createdAt?: Timestamp;
+}
+
+export interface Retiro {
+  id: string;
+  vendedorId: string;
+  vendedorNombre: string;
+  montoUSD: number;
+  metodo: MetodoRetiro;
+  cuentaDestino: string;
+  tasaCOPSnapshot: number;
+  montoLocalEstimado: number;
+  estado: EstadoRetiro;
+  notaAdmin: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
