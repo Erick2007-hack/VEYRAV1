@@ -13,6 +13,16 @@ export const DEFAULT_CONFIG: ConfiguracionGeneral = {
   autoWithdrawEnabled: true,
   maxAutoWithdrawUSD: 50,
   minWithdrawUSD: 5,
+  tiempoLiberacionEscrowHoras: 12,
+  retiroFeePct: 0.4,
+  retiroFeeFijoUSD: 0.5,
+  retiroFeeFijoCOP: 500,
+  referidosActivos: true,
+  referidoTipo: 'fijo',
+  referidoBonoUSD: 0.5,
+  referidoPorcentajeComision: 0.5,
+  destacadoPrecioUSD: 2,
+  destacadoDias: 7,
 };
 
 export const DEFAULT_PAYMENT_CONFIG: ConfiguracionPagos = {

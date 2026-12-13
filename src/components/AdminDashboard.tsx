@@ -22,6 +22,7 @@ import {
   DollarSign,
   Download,
   ExternalLink,
+  FileText,
   Gamepad2,
   PauseCircle,
   PlayCircle,
@@ -45,16 +46,20 @@ import type {
   ConfiguracionPagos,
   IngresoAdmin,
   Juego,
+  LogAuditoria,
   Moneda,
   Oferta,
   Orden,
   PermisoAdmin,
   Retiro,
   SolicitudKyc,
+  TipoLogAuditoria,
   Usuario,
 } from '../types';
+import { setAuditLogInTransaction } from '../utils/auditLog';
 import { formatMoney, fromUSD } from '../utils/currency';
 import { DEFAULT_CONFIG, DEFAULT_GAMES, DEFAULT_PAYMENT_CONFIG } from '../utils/defaultCatalog';
+import { completeOrderEscrowTransaction } from '../utils/escrowCompletion';
 import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
 import { playNotificationSound } from '../utils/sound';
 
@@ -77,6 +82,7 @@ type AdminSection =
   | 'juegos'
   | 'kyc'
   | 'disputas'
+  | 'auditoria'
   | 'equipo'
   | 'config';
 
@@ -130,6 +136,7 @@ export function AdminDashboard({
   const [adminOffers, setAdminOffers] = useState<Oferta[]>(ofertas);
   const [adminsList, setAdminsList] = useState<AdminRegistry[]>([]);
   const [usersList, setUsersList] = useState<Usuario[]>([]);
+  const [auditLogs, setAuditLogs] = useState<LogAuditoria[]>([]);
   const [processingOrderId, setProcessingOrderId] = useState<string | null>(null);
 
   // Filters
@@ -138,6 +145,8 @@ export function AdminDashboard({
   const [retiroFilter, setRetiroFilter] = useState<'todos' | 'pendientes' | 'completados' | 'rechazados'>('todos');
   const [disputeSearch, setDisputeSearch] = useState('');
   const [disputeFilter, setDisputeFilter] = useState<'activas' | 'disputas' | 'todas'>('activas');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditTypeFilter, setAuditTypeFilter] = useState<'todos' | TipoLogAuditoria>('todos');
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<'todos' | 'superadmin' | 'vendedor' | 'comprador'>('todos');
 
@@ -173,6 +182,36 @@ export function AdminDashboard({
     String(config?.maxAutoWithdrawUSD ?? 50)
   );
   const [minWithdrawUSD, setMinWithdrawUSD] = useState(String(config?.minWithdrawUSD ?? 5));
+  const [tiempoLiberacionEscrowHoras, setTiempoLiberacionEscrowHoras] = useState(
+    String(config?.tiempoLiberacionEscrowHoras ?? DEFAULT_CONFIG.tiempoLiberacionEscrowHoras)
+  );
+  const [retiroFeePct, setRetiroFeePct] = useState(
+    String(config?.retiroFeePct ?? DEFAULT_CONFIG.retiroFeePct)
+  );
+  const [retiroFeeFijoUSD, setRetiroFeeFijoUSD] = useState(
+    String(config?.retiroFeeFijoUSD ?? DEFAULT_CONFIG.retiroFeeFijoUSD)
+  );
+  const [retiroFeeFijoCOP, setRetiroFeeFijoCOP] = useState(
+    String(config?.retiroFeeFijoCOP ?? DEFAULT_CONFIG.retiroFeeFijoCOP)
+  );
+  const [referidosActivos, setReferidosActivos] = useState(
+    config?.referidosActivos ?? DEFAULT_CONFIG.referidosActivos
+  );
+  const [referidoTipo, setReferidoTipo] = useState<'fijo' | 'porcentaje'>(
+    config?.referidoTipo || DEFAULT_CONFIG.referidoTipo
+  );
+  const [referidoBonoUSD, setReferidoBonoUSD] = useState(
+    String(config?.referidoBonoUSD ?? DEFAULT_CONFIG.referidoBonoUSD)
+  );
+  const [referidoPorcentajeComision, setReferidoPorcentajeComision] = useState(
+    String(config?.referidoPorcentajeComision ?? DEFAULT_CONFIG.referidoPorcentajeComision)
+  );
+  const [destacadoPrecioUSD, setDestacadoPrecioUSD] = useState(
+    String(config?.destacadoPrecioUSD ?? DEFAULT_CONFIG.destacadoPrecioUSD)
+  );
+  const [destacadoDias, setDestacadoDias] = useState(
+    String(config?.destacadoDias ?? DEFAULT_CONFIG.destacadoDias)
+  );
 
   // Config pagos form
   const [binancePayId, setBinancePayId] = useState(
@@ -219,6 +258,22 @@ export function AdminDashboard({
     setAutoWithdrawEnabled(config?.autoWithdrawEnabled ?? true);
     setMaxAutoWithdrawUSD(String(config?.maxAutoWithdrawUSD ?? 50));
     setMinWithdrawUSD(String(config?.minWithdrawUSD ?? 5));
+    setTiempoLiberacionEscrowHoras(
+      String(config?.tiempoLiberacionEscrowHoras ?? DEFAULT_CONFIG.tiempoLiberacionEscrowHoras)
+    );
+    setRetiroFeePct(String(config?.retiroFeePct ?? DEFAULT_CONFIG.retiroFeePct));
+    setRetiroFeeFijoUSD(String(config?.retiroFeeFijoUSD ?? DEFAULT_CONFIG.retiroFeeFijoUSD));
+    setRetiroFeeFijoCOP(String(config?.retiroFeeFijoCOP ?? DEFAULT_CONFIG.retiroFeeFijoCOP));
+    setReferidosActivos(config?.referidosActivos ?? DEFAULT_CONFIG.referidosActivos);
+    setReferidoTipo(config?.referidoTipo || DEFAULT_CONFIG.referidoTipo);
+    setReferidoBonoUSD(String(config?.referidoBonoUSD ?? DEFAULT_CONFIG.referidoBonoUSD));
+    setReferidoPorcentajeComision(
+      String(config?.referidoPorcentajeComision ?? DEFAULT_CONFIG.referidoPorcentajeComision)
+    );
+    setDestacadoPrecioUSD(
+      String(config?.destacadoPrecioUSD ?? DEFAULT_CONFIG.destacadoPrecioUSD)
+    );
+    setDestacadoDias(String(config?.destacadoDias ?? DEFAULT_CONFIG.destacadoDias));
   }, [config]);
 
   useEffect(() => {
@@ -296,6 +351,15 @@ export function AdminDashboard({
       (err) => console.error('Error cargando usuarios:', err)
     );
 
+    const unsubAudit = onSnapshot(
+      query(collection(db, 'logs_auditoria'), orderBy('createdAt', 'desc'), limit(80)),
+      (snap) =>
+        setAuditLogs(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LogAuditoria, 'id'>) }))
+        ),
+      (err) => console.error('Error cargando logs_auditoria:', err)
+    );
+
     return () => {
       unsubKyc();
       unsubOrders();
@@ -304,6 +368,7 @@ export function AdminDashboard({
       unsubOffers();
       unsubAdmins();
       unsubUsers();
+      unsubAudit();
     };
   }, []);
 
@@ -357,6 +422,12 @@ export function AdminDashboard({
         allowed: canAccess('disputas'),
       },
       {
+        id: 'auditoria' as const,
+        label: `Auditoría (${auditLogs.length})`,
+        icon: FileText,
+        allowed: canAccess('auditoria') || canAccess('config'),
+      },
+      {
         id: 'equipo' as const,
         label: `Equipo (${adminsList.length + 1})`,
         icon: UserCog,
@@ -376,6 +447,7 @@ export function AdminDashboard({
     juegos.length,
     pendingKyc.length,
     disputes.length,
+    auditLogs.length,
     adminsList.length,
     isPrincipalAdmin,
     adminRecord,
@@ -449,6 +521,17 @@ export function AdminDashboard({
     });
   }, [usersList, userSearch, userRoleFilter]);
 
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    return auditLogs.filter((log) => {
+      if (auditTypeFilter !== 'todos' && log.tipo !== auditTypeFilter) return false;
+      if (!q) return true;
+      return `${log.tipo} ${log.referenciaId} ${log.actorNombre} ${log.targetUid} ${log.detalle}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [auditLogs, auditSearch, auditTypeFilter]);
+
   const handleSeedBaseGames = async () => {
     setAdminMsg('');
     try {
@@ -484,6 +567,22 @@ export function AdminDashboard({
           autoWithdrawEnabled,
           maxAutoWithdrawUSD: Math.max(1, Number(maxAutoWithdrawUSD) || 50),
           minWithdrawUSD: Math.max(1, Number(minWithdrawUSD) || 5),
+          tiempoLiberacionEscrowHoras: Math.min(
+            168,
+            Math.max(1, Math.round(Number(tiempoLiberacionEscrowHoras) || 12))
+          ),
+          retiroFeePct: Math.min(10, Math.max(0, Number(retiroFeePct) || 0)),
+          retiroFeeFijoUSD: Math.min(50, Math.max(0, Number(retiroFeeFijoUSD) || 0)),
+          retiroFeeFijoCOP: Math.min(100000, Math.max(0, Number(retiroFeeFijoCOP) || 0)),
+          referidosActivos,
+          referidoTipo,
+          referidoBonoUSD: Math.min(50, Math.max(0, Number(referidoBonoUSD) || 0)),
+          referidoPorcentajeComision: Math.min(
+            50,
+            Math.max(0, Number(referidoPorcentajeComision) || 0)
+          ),
+          destacadoPrecioUSD: Math.min(100, Math.max(0.5, Number(destacadoPrecioUSD) || 2)),
+          destacadoDias: Math.min(90, Math.max(1, Math.round(Number(destacadoDias) || 7))),
           updatedAt: serverTimestamp(),
           updatedBy: usuario.uid,
         },
@@ -526,10 +625,28 @@ export function AdminDashboard({
         autoWithdrawEnabled,
         maxAutoWithdrawUSD: Math.max(1, Number(maxAutoWithdrawUSD) || 50),
         minWithdrawUSD: Math.max(1, Number(minWithdrawUSD) || 5),
+        tiempoLiberacionEscrowHoras: Math.min(
+          168,
+          Math.max(1, Math.round(Number(tiempoLiberacionEscrowHoras) || 12))
+        ),
+        retiroFeePct: Math.min(10, Math.max(0, Number(retiroFeePct) || 0)),
+        retiroFeeFijoUSD: Math.min(50, Math.max(0, Number(retiroFeeFijoUSD) || 0)),
+        retiroFeeFijoCOP: Math.min(100000, Math.max(0, Number(retiroFeeFijoCOP) || 0)),
+        referidosActivos,
+        referidoTipo,
+        referidoBonoUSD: Math.min(50, Math.max(0, Number(referidoBonoUSD) || 0)),
+        referidoPorcentajeComision: Math.min(
+          50,
+          Math.max(0, Number(referidoPorcentajeComision) || 0)
+        ),
+        destacadoPrecioUSD: Math.min(100, Math.max(0.5, Number(destacadoPrecioUSD) || 2)),
+        destacadoDias: Math.min(90, Math.max(1, Math.round(Number(destacadoDias) || 7))),
         updatedAt: serverTimestamp(),
         updatedBy: usuario.uid,
       });
-      setAdminMsg('Configuración de pasarela NOWPayments, retiros y tarifas guardada.');
+      setAdminMsg(
+        'Configuración global (NOWPayments, Escrow, Retiros, Referidos y Destacadas) guardada.'
+      );
     } catch (err) {
       setAdminMsg(err instanceof Error ? err.message : 'Error guardando configuración.');
     }
@@ -597,6 +714,7 @@ export function AdminDashboard({
         const neto = safeNum(orden.montoNetoVendedorUSD, 0);
         tx.update(ordRef, {
           estado: 'pagado_retenido',
+          pagadoAt: serverTimestamp(),
           resolucionAdmin: 'Comprobante verificado. Saldo retenido en custodia Escrow.',
           updatedAt: serverTimestamp(),
         });
@@ -605,6 +723,19 @@ export function AdminDashboard({
           lastOrderId: orden.id,
           updatedAt: serverTimestamp(),
         });
+        setAuditLogInTransaction(
+          tx,
+          {
+            tipo: 'PAGO_APROBADO',
+            referenciaId: orden.id,
+            actorUid: usuario.uid,
+            actorNombre: usuario.displayName,
+            targetUid: orden.vendedorId,
+            montoUSD: neto,
+            detalle: `Pago manual verificado (${orden.metodoPago} · Ref: ${orden.referenciaPago}). Retenido en Escrow para ${orden.vendedorNombre}.`,
+          },
+          `pay_${orden.id}`
+        );
       });
       setAdminMsg(
         `Pago de orden #${orden.id.slice(-8)} aprobado. ${safeNum(orden.montoNetoVendedorUSD).toFixed(2)} USDT acreditados al Escrow del vendedor.`
@@ -739,69 +870,72 @@ export function AdminDashboard({
   const handleResolveDispute = async (orden: Orden, decision: 'release_seller' | 'refund_buyer') => {
     setAdminMsg('');
     try {
+      if (decision === 'release_seller') {
+        const res = await completeOrderEscrowTransaction({
+          orden,
+          actorUid: usuario.uid,
+          actorNombre: usuario.displayName,
+          config,
+          reasonLabel: 'Liberación ejecutada por SuperAdmin',
+          resolucionAdmin: 'Disputa resuelta a favor del vendedor. Fondos Escrow liberados.',
+          ...(orden.estado === 'en_disputa'
+            ? {
+                secondaryAudit: {
+                  tipo: 'DISPUTA_RESUELTA',
+                  detalle: `Disputa #${orden.id.slice(-8)} resuelta a favor del vendedor (${orden.vendedorNombre}).`,
+                },
+              }
+            : {}),
+        });
+        setAdminMsg(
+          `Orden #${orden.id.slice(-6)} liberada al vendedor.${
+            res.bonusGrantedUSD > 0
+              ? ` Bono de referido acreditado: $${res.bonusGrantedUSD.toFixed(2)} USD.`
+              : ''
+          }`
+        );
+        return;
+      }
+
       await runTransaction(db, async (tx) => {
         const ordRef = doc(db, 'ordenes', orden.id);
         const sellerRef = doc(db, 'usuarios', orden.vendedorId);
-        const pubRef = doc(db, 'perfiles_publicos', orden.vendedorId);
 
-        const [ordSnap, sellerSnap, pubSnap] = await Promise.all([
-          tx.get(ordRef),
-          tx.get(sellerRef),
-          tx.get(pubRef),
-        ]);
+        const [ordSnap, sellerSnap] = await Promise.all([tx.get(ordRef), tx.get(sellerRef)]);
         if (!ordSnap.exists()) throw new Error('Orden no encontrada.');
         if (!sellerSnap.exists()) throw new Error('Vendedor no encontrado.');
 
         const sellerData = sellerSnap.data();
         const neto = safeNum(orden.montoNetoVendedorUSD, 0);
-        const feeBuyer = safeNum(orden.comisionCompradorUSD, 0);
-        const feeSeller = safeNum(orden.comisionVendedorUSD, 0);
-
         const nextRetenido = Math.max(
           0,
           Number((Number(sellerData.saldoRetenido || 0) - neto).toFixed(4))
         );
 
-        if (decision === 'release_seller') {
-          tx.update(ordRef, {
-            estado: 'completado',
-            resolucionAdmin: 'Disputa resuelta a favor del vendedor. Fondos Escrow liberados.',
-            updatedAt: serverTimestamp(),
-          });
-          tx.update(sellerRef, {
-            saldoRetenido: nextRetenido,
-            saldoDisponible: Number((Number(sellerData.saldoDisponible || 0) + neto).toFixed(4)),
-            ventasCompletadas: Number(sellerData.ventasCompletadas || 0) + 1,
-            updatedAt: serverTimestamp(),
-          });
-          if (pubSnap.exists()) {
-            tx.update(pubRef, {
-              ventasCompletadas: Number(pubSnap.data().ventasCompletadas || 0) + 1,
-              updatedAt: serverTimestamp(),
-            });
-          }
-          tx.set(doc(db, 'ingresos_admin', orden.id), {
-            ordenId: orden.id,
-            vendedorId: orden.vendedorId,
-            compradorId: orden.compradorId,
-            comisionCompradorUSD: feeBuyer,
-            comisionVendedorUSD: feeSeller,
-            totalGananciaUSD: Number((feeBuyer + feeSeller).toFixed(4)),
-            createdAt: serverTimestamp(),
-          });
-        } else {
-          tx.update(ordRef, {
-            estado: 'reembolsado',
-            resolucionAdmin: 'Disputa resuelta a favor del comprador. Saldo Escrow reembolsado.',
-            updatedAt: serverTimestamp(),
-          });
-          tx.update(sellerRef, {
-            saldoRetenido: nextRetenido,
-            updatedAt: serverTimestamp(),
-          });
-        }
+        tx.update(ordRef, {
+          estado: 'reembolsado',
+          resolucionAdmin: 'Disputa resuelta a favor del comprador. Saldo Escrow reembolsado.',
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(sellerRef, {
+          saldoRetenido: nextRetenido,
+          updatedAt: serverTimestamp(),
+        });
+        setAuditLogInTransaction(
+          tx,
+          {
+            tipo: 'DISPUTA_RESUELTA',
+            referenciaId: orden.id,
+            actorUid: usuario.uid,
+            actorNombre: usuario.displayName,
+            targetUid: orden.compradorId,
+            montoUSD: safeNum(orden.totalPagadoUSD, 0),
+            detalle: `Disputa resuelta a favor del comprador (${orden.compradorNombre}). Saldo Escrow reembolsado.`,
+          },
+          `disp_${orden.id}`
+        );
       });
-      setAdminMsg(`Disputa de orden #${orden.id.slice(-6)} resuelta.`);
+      setAdminMsg(`Disputa de orden #${orden.id.slice(-6)} resuelta a favor del comprador.`);
     } catch (err) {
       setAdminMsg(err instanceof Error ? err.message : 'Error resolviendo disputa.');
     }
@@ -838,6 +972,22 @@ export function AdminDashboard({
             updatedAt: serverTimestamp(),
           });
         }
+
+        setAuditLogInTransaction(
+          tx,
+          {
+            tipo: approved ? 'RETIRO_PAGADO' : 'RETIRO_RECHAZADO',
+            referenciaId: retiro.id,
+            actorUid: usuario.uid,
+            actorNombre: usuario.displayName,
+            targetUid: retiro.vendedorId,
+            montoUSD: safeNum(retiro.montoUSD, 0),
+            detalle: approved
+              ? `Retiro aprobado manualmente (${retiro.metodo} → ${retiro.cuentaDestino}).`
+              : `Retiro rechazado y devuelto al saldo disponible de ${retiro.vendedorNombre}.`,
+          },
+          `ret_adm_${retiro.id}`
+        );
       });
       setAdminMsg(
         `Retiro ${approved ? 'aprobado manualmente' : 'rechazado y devuelto al saldo'}.`
@@ -1003,17 +1153,34 @@ export function AdminDashboard({
 
   const handleExportIngresosCsv = () => {
     const rows: string[][] = [
-      ['Orden ID', 'Vendedor ID', 'Comprador ID', 'Fee Comprador (USD)', 'Fee Vendedor (USD)', 'Ganancia Neta (USD)'],
+      ['Orden ID', 'Vendedor ID', 'Comprador ID', 'Fee Comprador (USD)', 'Fee Vendedor (USD)', 'Bono Referido (USD)', 'Ganancia Neta (USD)'],
       ...ingresos.map((ing) => [
         ing.ordenId,
         ing.vendedorId,
         ing.compradorId,
         safeNum(ing.comisionCompradorUSD).toFixed(4),
         safeNum(ing.comisionVendedorUSD).toFixed(4),
+        safeNum(ing.bonoReferidoUSD).toFixed(4),
         safeNum(ing.totalGananciaUSD).toFixed(4),
       ]),
     ];
     downloadCsv(`veyra_ingresos_${new Date().toISOString().slice(0, 10)}.csv`, rows);
+  };
+
+  const handleExportAuditCsv = () => {
+    const rows: string[][] = [
+      ['Fecha', 'Tipo', 'Referencia', 'Actor', 'Destino UID', 'Monto USD', 'Detalle'],
+      ...filteredAuditLogs.map((log) => [
+        log.createdAt?.toDate ? log.createdAt.toDate().toISOString() : '',
+        log.tipo,
+        log.referenciaId,
+        `${log.actorNombre} (${log.actorUid})`,
+        log.targetUid,
+        safeNum(log.montoUSD).toFixed(4),
+        log.detalle,
+      ]),
+    ];
+    downloadCsv(`veyra_auditoria_${new Date().toISOString().slice(0, 10)}.csv`, rows);
   };
 
   return (
@@ -1776,6 +1943,107 @@ export function AdminDashboard({
         </div>
       )}
 
+      {section === 'auditoria' && (canAccess('auditoria') || canAccess('config')) && (
+        <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-white">
+                Logs de Auditoría Financiera (Inmutables)
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Registro histórico protegido (solo lectura) de aprobaciones, liberaciones Escrow,
+                disputas, retiros, bonos de referidos y ofertas destacadas.
+              </p>
+            </div>
+            {filteredAuditLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportAuditCsv}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/5 border border-white/10 text-xs text-slate-200 hover:border-emerald-500/40 cursor-pointer shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                Exportar Auditoría CSV
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={auditSearch}
+                onChange={(e) => setAuditSearch(e.target.value)}
+                placeholder="Buscar por #orden, actor, UID o descripción..."
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <select
+              aria-label="Filtrar tipo de evento de auditoría"
+              value={auditTypeFilter}
+              onChange={(e) => setAuditTypeFilter(e.target.value as 'todos' | TipoLogAuditoria)}
+              className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
+            >
+              <option value="todos">Todos los eventos ({auditLogs.length})</option>
+              <option value="PAGO_APROBADO">PAGO_APROBADO</option>
+              <option value="LIBERACION_ESCROW">LIBERACION_ESCROW</option>
+              <option value="DISPUTA_ABIERTA">DISPUTA_ABIERTA</option>
+              <option value="DISPUTA_RESUELTA">DISPUTA_RESUELTA</option>
+              <option value="RETIRO_SOLICITADO">RETIRO_SOLICITADO</option>
+              <option value="RETIRO_PAGADO">RETIRO_PAGADO</option>
+              <option value="RETIRO_RECHAZADO">RETIRO_RECHAZADO</option>
+              <option value="BONO_REFERIDO">BONO_REFERIDO</option>
+              <option value="OFERTA_DESTACADA">OFERTA_DESTACADA</option>
+            </select>
+          </div>
+
+          {filteredAuditLogs.length === 0 ? (
+            <p className="text-xs text-slate-400 py-8 text-center">
+              Sin eventos de auditoría registrados para este filtro.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-white/10 text-slate-400">
+                    <th className="py-3 px-3">Fecha</th>
+                    <th className="py-3 px-3">Evento</th>
+                    <th className="py-3 px-3">Actor</th>
+                    <th className="py-3 px-3">Referencia</th>
+                    <th className="py-3 px-3 text-right">Monto USD</th>
+                    <th className="py-3 px-3">Detalle</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {filteredAuditLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-white/[0.02]">
+                      <td className="py-3 px-3 text-slate-400 font-mono-tabular whitespace-nowrap">
+                        {log.createdAt?.toDate
+                          ? log.createdAt.toDate().toLocaleString()
+                          : 'Reciente'}
+                      </td>
+                      <td className="py-3 px-3 font-mono-tabular font-semibold whitespace-nowrap text-emerald-400">
+                        {log.tipo}
+                      </td>
+                      <td className="py-3 px-3 text-slate-200 whitespace-nowrap">
+                        {log.actorNombre}
+                      </td>
+                      <td className="py-3 px-3 font-mono-tabular text-slate-400 whitespace-nowrap">
+                        {log.referenciaId}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono-tabular text-[#F0B90B] font-semibold whitespace-nowrap">
+                        ${safeNum(log.montoUSD).toFixed(2)}
+                      </td>
+                      <td className="py-3 px-3 text-slate-300 max-w-md">{log.detalle}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {section === 'equipo' && canAccess('equipo') && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -2304,6 +2572,161 @@ export function AdminDashboard({
                   onChange={(e) => setComisionVendedorPct(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular"
                 />
+              </div>
+            </div>
+
+            <div className="p-4 rounded-lg bg-[#090D12] border border-white/10 space-y-3">
+              <div className="text-xs font-semibold text-white">
+                Reloj Escrow, Tarifas de Retiro y Destacadas
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Reloj Escrow Auto (horas)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="168"
+                    step="1"
+                    required
+                    value={tiempoLiberacionEscrowHoras}
+                    onChange={(e) => setTiempoLiberacionEscrowHoras(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Precio Destacar (USD)
+                  </label>
+                  <input
+                    type="number"
+                    min="0.5"
+                    max="100"
+                    step="0.5"
+                    required
+                    value={destacadoPrecioUSD}
+                    onChange={(e) => setDestacadoPrecioUSD(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Duración Destacar (días)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="90"
+                    step="1"
+                    required
+                    value={destacadoDias}
+                    onChange={(e) => setDestacadoDias(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Fee Retiro (%)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="10"
+                    step="0.1"
+                    required
+                    value={retiroFeePct}
+                    onChange={(e) => setRetiroFeePct(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Fijo Retiro Cripto (USDT)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="50"
+                    step="0.1"
+                    required
+                    value={retiroFeeFijoUSD}
+                    onChange={(e) => setRetiroFeeFijoUSD(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Fijo Retiro COP ($)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100000"
+                    step="50"
+                    required
+                    value={retiroFeeFijoCOP}
+                    onChange={(e) => setRetiroFeeFijoCOP(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-lg bg-[#090D12] border border-white/10 space-y-3">
+              <label className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer">
+                <span className="font-semibold">
+                  Programa de Referidos Activo (Descontado solo del margen admin)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={referidosActivos}
+                  onChange={(e) => setReferidosActivos(e.target.checked)}
+                  className="rounded border-white/20 bg-[#111722]"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Tipo de Bono</label>
+                  <select
+                    value={referidoTipo}
+                    onChange={(e) => setReferidoTipo(e.target.value as 'fijo' | 'porcentaje')}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white"
+                  >
+                    <option value="fijo">Monto fijo (USD)</option>
+                    <option value="porcentaje">% de la comisión</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Bono Fijo (USD)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="50"
+                    step="0.05"
+                    required
+                    value={referidoBonoUSD}
+                    onChange={(e) => setReferidoBonoUSD(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    % de Comisión Plataforma
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="50"
+                    step="0.1"
+                    required
+                    value={referidoPorcentajeComision}
+                    onChange={(e) => setReferidoPorcentajeComision(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111722] border border-white/10 text-xs text-white font-mono-tabular"
+                  />
+                </div>
               </div>
             </div>
 

@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut } from 'firebase/auth';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -11,15 +12,18 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import {
   ArrowUpDown,
+  Bell,
   CheckCircle2,
   Gamepad2,
   Headphones,
+  Heart,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -31,12 +35,14 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { AuthModal } from './components/AuthModal';
 import { CheckoutModal } from './components/CheckoutModal';
 import { Footer } from './components/Footer';
+import { HowItWorksView } from './components/HowItWorksView';
 import { Navbar } from './components/Navbar';
 import type { ActiveTab } from './components/Navbar';
 import { OfferCard } from './components/OfferCard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderDetailModal } from './components/OrderDetailModal';
 import { OrdersView } from './components/OrdersView';
+import { ProfileReferralsView } from './components/ProfileReferralsView';
 import { SellerDashboard } from './components/SellerDashboard';
 import { SupportWidget } from './components/SupportWidget';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
@@ -49,6 +55,7 @@ import type {
   CategoriaOferta,
   ConfiguracionGeneral,
   ConfiguracionPagos,
+  FavoritoItem,
   Juego,
   Moneda,
   Oferta,
@@ -63,7 +70,10 @@ import {
   DEFAULT_PAYMENT_CONFIG,
   HERO_IMAGE_PATH,
 } from './utils/defaultCatalog';
+import { buildReferralCode, isOfferFeaturedActive } from './utils/sellerTier';
 import { playNotificationSound } from './utils/sound';
+
+const REFERRAL_STORAGE_KEY = 'veyra_ref_code';
 
 type CatalogSort = 'recomendados' | 'menor_precio' | 'mayor_calificacion' | 'mas_rapido';
 
@@ -98,6 +108,14 @@ function normalizeUsuario(uid: string, raw: Record<string, unknown> | undefined)
     calificacionPromedio: safeNum(data.calificacionPromedio, 0),
     totalResenas: safeNum(data.totalResenas, 0),
     ventasCompletadas: safeNum(data.ventasCompletadas, 0),
+    tiempoEntregaPromedioMin: safeNum(data.tiempoEntregaPromedioMin, 0),
+    entregasMedidas: safeNum(data.entregasMedidas, 0),
+    codigoReferido: data.codigoReferido ? String(data.codigoReferido) : undefined,
+    referidoPor: data.referidoPor ? String(data.referidoPor) : undefined,
+    referidoPorCodigo: data.referidoPorCodigo ? String(data.referidoPorCodigo) : undefined,
+    bonoReferidoOtorgado: Boolean(data.bonoReferidoOtorgado),
+    referidosCompletados: safeNum(data.referidosCompletados, 0),
+    gananciasReferidosUSD: safeNum(data.gananciasReferidosUSD, 0),
     online: Boolean(data.online),
     lastOrderId: data.lastOrderId ? String(data.lastOrderId) : undefined,
     createdAt: data.createdAt as Usuario['createdAt'],
@@ -143,6 +161,7 @@ function normalizeOferta(id: string, raw: Record<string, unknown> | undefined): 
     tiempoEntregaMin: Math.max(1, Math.floor(safeNum(data.tiempoEntregaMin, 15))),
     stock: Math.max(0, Math.floor(safeNum(data.stock, 0))),
     destacada: Boolean(data.destacada),
+    destacadaHasta: data.destacadaHasta as Oferta['destacadaHasta'],
     activa: data.activa !== false,
     lastOrderId: data.lastOrderId ? String(data.lastOrderId) : undefined,
     createdAt: data.createdAt as Oferta['createdAt'],
@@ -187,6 +206,11 @@ function normalizeOrden(id: string, raw: Record<string, unknown> | undefined): O
     motivoDisputa: String(data.motivoDisputa || ''),
     resolucionAdmin: String(data.resolucionAdmin || ''),
     resenado: Boolean(data.resenado),
+    pagadoAt: data.pagadoAt as Orden['pagadoAt'],
+    entregadoAt: data.entregadoAt as Orden['entregadoAt'],
+    completadoAt: data.completadoAt as Orden['completadoAt'],
+    tiempoEntregaRealMin:
+      data.tiempoEntregaRealMin !== undefined ? safeNum(data.tiempoEntregaRealMin, 0) : undefined,
     createdAt: data.createdAt as Orden['createdAt'],
     updatedAt: data.updatedAt as Orden['updatedAt'],
   };
@@ -222,12 +246,35 @@ export default function App() {
   const [selectedGameId, setSelectedGameId] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<CategoriaOferta | 'Todas'>('Todas');
   const [onlyVerified, setOnlyVerified] = useState(false);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [sortBy, setSortBy] = useState<CatalogSort>('recomendados');
   const lastOnlineWrittenRef = useRef<boolean | null>(null);
+
+  // Favorites & live online seller alert
+  const [favoritos, setFavoritos] = useState<FavoritoItem[]>([]);
+  const favOnlineInitRef = useRef(false);
+  const prevFavOnlineRef = useRef<Record<string, boolean>>({});
+  const [onlineSellerAlert, setOnlineSellerAlert] = useState<{
+    vendedorId: string;
+    vendedorNombre: string;
+  } | null>(null);
 
   // Active modals
   const [checkoutOferta, setCheckoutOferta] = useState<Oferta | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+
+  // 0. Capture ?ref=CODE affiliate link on first visit
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const rawRef = (params.get('ref') || '').trim().toUpperCase();
+      if (rawRef && /^[A-Z0-9_-]{3,32}$/.test(rawRef)) {
+        localStorage.setItem(REFERRAL_STORAGE_KEY, rawRef);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   // 1. Auth & Unified User Profile Sync
   useEffect(() => {
@@ -268,6 +315,34 @@ export default function App() {
         const safePhoto = (user.photoURL || '').slice(0, 500);
 
         if (!snap.exists()) {
+          let ownCode = buildReferralCode(user.uid);
+          try {
+            const codeCollisionSnap = await getDoc(doc(db, 'referidos_codigos', ownCode));
+            if (codeCollisionSnap.exists()) {
+              ownCode = `VY_${user.uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12).toUpperCase()}`;
+            }
+          } catch {
+            // keep default ownCode
+          }
+
+          let referrerUid = '';
+          let referredByCode = '';
+          try {
+            const savedRef = (localStorage.getItem(REFERRAL_STORAGE_KEY) || '').trim().toUpperCase();
+            if (savedRef && savedRef !== ownCode && /^[A-Z0-9_-]{3,32}$/.test(savedRef)) {
+              const refCodeSnap = await getDoc(doc(db, 'referidos_codigos', savedRef));
+              if (refCodeSnap.exists()) {
+                const candidateUid = String(refCodeSnap.data().uid || '');
+                if (candidateUid && candidateUid !== user.uid) {
+                  referrerUid = candidateUid;
+                  referredByCode = savedRef;
+                }
+              }
+            }
+          } catch {
+            // ignore referral lookup failures on signup
+          }
+
           const batch = writeBatch(db);
           batch.set(userRef, {
             uid: user.uid,
@@ -282,6 +357,13 @@ export default function App() {
             calificacionPromedio: 0,
             totalResenas: 0,
             ventasCompletadas: 0,
+            tiempoEntregaPromedioMin: 0,
+            entregasMedidas: 0,
+            codigoReferido: ownCode,
+            ...(referrerUid ? { referidoPor: referrerUid, referidoPorCodigo: referredByCode } : {}),
+            bonoReferidoOtorgado: false,
+            referidosCompletados: 0,
+            gananciasReferidosUSD: 0,
             online: true,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -294,10 +376,34 @@ export default function App() {
             calificacionPromedio: 0,
             totalResenas: 0,
             ventasCompletadas: 0,
+            tiempoEntregaPromedioMin: 0,
+            entregasMedidas: 0,
             online: true,
             updatedAt: serverTimestamp(),
           });
+          batch.set(doc(db, 'referidos_codigos', ownCode), {
+            codigo: ownCode,
+            uid: user.uid,
+            createdAt: serverTimestamp(),
+          });
+          if (referrerUid) {
+            batch.set(doc(db, 'referidos', user.uid), {
+              inviteeUid: user.uid,
+              referrerUid,
+              inviteeNombre: safeName,
+              codigoUsado: referredByCode,
+              completado: false,
+              bonoUSD: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
           await batch.commit();
+          try {
+            localStorage.removeItem(REFERRAL_STORAGE_KEY);
+          } catch {
+            // ignore storage errors
+          }
         } else if (hasAdminAccess && snap.data().rol !== 'superadmin') {
           await updateDoc(userRef, {
             rol: 'superadmin',
@@ -457,6 +563,29 @@ export default function App() {
             minWithdrawUSD:
               safeNum(data.minWithdrawUSD, DEFAULT_CONFIG.minWithdrawUSD) ||
               DEFAULT_CONFIG.minWithdrawUSD,
+            tiempoLiberacionEscrowHoras:
+              safeNum(
+                data.tiempoLiberacionEscrowHoras,
+                DEFAULT_CONFIG.tiempoLiberacionEscrowHoras
+              ) || DEFAULT_CONFIG.tiempoLiberacionEscrowHoras,
+            retiroFeePct: safeNum(data.retiroFeePct, DEFAULT_CONFIG.retiroFeePct),
+            retiroFeeFijoUSD: safeNum(data.retiroFeeFijoUSD, DEFAULT_CONFIG.retiroFeeFijoUSD),
+            retiroFeeFijoCOP: safeNum(data.retiroFeeFijoCOP, DEFAULT_CONFIG.retiroFeeFijoCOP),
+            referidosActivos: data.referidosActivos ?? DEFAULT_CONFIG.referidosActivos,
+            referidoTipo: data.referidoTipo === 'porcentaje' ? 'porcentaje' : 'fijo',
+            referidoBonoUSD: safeNum(data.referidoBonoUSD, DEFAULT_CONFIG.referidoBonoUSD),
+            referidoPorcentajeComision: safeNum(
+              data.referidoPorcentajeComision,
+              DEFAULT_CONFIG.referidoPorcentajeComision
+            ),
+            destacadoPrecioUSD:
+              safeNum(data.destacadoPrecioUSD, DEFAULT_CONFIG.destacadoPrecioUSD) ||
+              DEFAULT_CONFIG.destacadoPrecioUSD,
+            destacadoDias:
+              Math.max(
+                1,
+                Math.floor(safeNum(data.destacadoDias, DEFAULT_CONFIG.destacadoDias))
+              ) || DEFAULT_CONFIG.destacadoDias,
             updatedAt: data.updatedAt,
             updatedBy: data.updatedBy,
           });
@@ -539,6 +668,8 @@ export default function App() {
             calificacionPromedio: safeNum(raw.calificacionPromedio, 0),
             totalResenas: safeNum(raw.totalResenas, 0),
             ventasCompletadas: safeNum(raw.ventasCompletadas, 0),
+            tiempoEntregaPromedioMin: safeNum(raw.tiempoEntregaPromedioMin, 0),
+            entregasMedidas: safeNum(raw.entregasMedidas, 0),
             online: Boolean(raw.online),
             lastOrderId: raw.lastOrderId ? String(raw.lastOrderId) : undefined,
             updatedAt: raw.updatedAt as PerfilPublico['updatedAt'],
@@ -644,6 +775,78 @@ export default function App() {
     };
   }, [authReady, fbUser]);
 
+  // 4b. User Favorites Live Subscription
+  useEffect(() => {
+    favOnlineInitRef.current = false;
+    prevFavOnlineRef.current = {};
+    if (!authReady || !fbUser) {
+      setFavoritos([]);
+      return;
+    }
+
+    const qFavs = query(
+      collection(db, 'usuarios', fbUser.uid, 'favoritos'),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    const unsubFavs = onSnapshot(
+      qFavs,
+      (snap) => {
+        setFavoritos(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FavoritoItem, 'id'>) }))
+        );
+      },
+      (err) => {
+        console.error('Error cargando favoritos:', err);
+      }
+    );
+
+    return unsubFavs;
+  }, [authReady, fbUser]);
+
+  // 4c. Live alert when a favorited seller transitions to Online
+  useEffect(() => {
+    if (!fbUser || favoritos.length === 0) {
+      favOnlineInitRef.current = false;
+      prevFavOnlineRef.current = {};
+      return;
+    }
+    const profileKeys = Object.keys(publicProfiles);
+    if (profileKeys.length === 0) return;
+
+    const watchedVendors = new Map<string, string>();
+    for (const f of favoritos) {
+      if (f.vendedorId && f.vendedorId !== fbUser.uid) {
+        watchedVendors.set(
+          f.vendedorId,
+          publicProfiles[f.vendedorId]?.displayName || f.vendedorNombre || 'Vendedor'
+        );
+      }
+    }
+
+    if (!favOnlineInitRef.current) {
+      const initMap: Record<string, boolean> = {};
+      watchedVendors.forEach((_name, vid) => {
+        initMap[vid] = publicProfiles[vid]?.online === true;
+      });
+      prevFavOnlineRef.current = initMap;
+      favOnlineInitRef.current = true;
+      return;
+    }
+
+    const nextMap: Record<string, boolean> = { ...prevFavOnlineRef.current };
+    watchedVendors.forEach((name, vid) => {
+      const isNowOnline = publicProfiles[vid]?.online === true;
+      const wasOnline = prevFavOnlineRef.current[vid] === true;
+      if (isNowOnline && !wasOnline) {
+        playNotificationSound('message');
+        setOnlineSellerAlert({ vendedorId: vid, vendedorNombre: name });
+      }
+      nextMap[vid] = isNowOnline;
+    });
+    prevFavOnlineRef.current = nextMap;
+  }, [fbUser, favoritos, publicProfiles]);
+
   const isPrincipalAdmin = Boolean(fbUser?.emailVerified && fbUser?.email === SUPERADMIN_EMAIL);
   const isVerifiedAdmin = Boolean(
     fbUser?.emailVerified && (isPrincipalAdmin || usuario?.rol === 'superadmin' || adminRegistry)
@@ -672,8 +875,17 @@ export default function App() {
     [allUserOrders]
   );
 
+  const favoriteOfferTargetIds = useMemo(
+    () => new Set(favoritos.filter((f) => f.tipo === 'oferta').map((f) => f.targetId)),
+    [favoritos]
+  );
+
   const hasActiveFilters = Boolean(
-    searchQuery.trim() || selectedGameId !== 'all' || selectedCategory !== 'Todas' || onlyVerified
+    searchQuery.trim() ||
+      selectedGameId !== 'all' ||
+      selectedCategory !== 'Todas' ||
+      onlyVerified ||
+      onlyFavorites
   );
 
   const resetCatalogFilters = () => {
@@ -681,6 +893,36 @@ export default function App() {
     setSelectedGameId('all');
     setSelectedCategory('Todas');
     setOnlyVerified(false);
+    setOnlyFavorites(false);
+  };
+
+  const handleToggleFavorite = async (oferta: Oferta) => {
+    if (!usuario) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const favId = `of_${oferta.id}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const favRef = doc(db, 'usuarios', usuario.uid, 'favoritos', favId);
+    try {
+      if (favoriteOfferTargetIds.has(oferta.id)) {
+        await deleteDoc(favRef);
+      } else {
+        await setDoc(favRef, {
+          tipo: 'oferta',
+          targetId: oferta.id,
+          titulo: (oferta.titulo || 'Oferta').slice(0, 120),
+          vendedorId: oferta.vendedorId,
+          vendedorNombre: (
+            publicProfiles[oferta.vendedorId]?.displayName ||
+            oferta.vendedorNombre ||
+            'Vendedor'
+          ).slice(0, 80),
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      console.error('Error actualizando favorito:', err);
+    }
   };
 
   const filteredOffers = useMemo(() => {
@@ -691,6 +933,9 @@ export default function App() {
       if (onlyVerified && !(publicProfiles[of.vendedorId]?.verificado ?? of.vendedorVerificado)) {
         return false;
       }
+      if (onlyFavorites && !favoriteOfferTargetIds.has(of.id)) {
+        return false;
+      }
       if (q) {
         const hay = `${of.titulo || ''} ${of.descripcion || ''} ${of.juegoNombre || ''} ${of.vendedorNombre || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -699,6 +944,8 @@ export default function App() {
     });
 
     return list.sort((a, b) => {
+      const featA = Number(isOfferFeaturedActive(a));
+      const featB = Number(isOfferFeaturedActive(b));
       if (sortBy === 'menor_precio') {
         const priceA = calculateEscrowBreakdown(a.precioBase, a.monedaBase, 1, config).totalPagadoUSD;
         const priceB = calculateEscrowBreakdown(b.precioBase, b.monedaBase, 1, config).totalPagadoUSD;
@@ -708,17 +955,34 @@ export default function App() {
         const rateA = safeNum(publicProfiles[a.vendedorId]?.calificacionPromedio, a.vendedorRating);
         const rateB = safeNum(publicProfiles[b.vendedorId]?.calificacionPromedio, b.vendedorRating);
         if (rateB !== rateA) return rateB - rateA;
-        return Number(b.destacada) - Number(a.destacada);
+        return featB - featA;
       }
       if (sortBy === 'mas_rapido') {
-        const ta = safeNum(a.tiempoEntregaMin, 15);
-        const tb = safeNum(b.tiempoEntregaMin, 15);
+        const ta = safeNum(
+          publicProfiles[a.vendedorId]?.tiempoEntregaPromedioMin || a.tiempoEntregaMin,
+          15
+        );
+        const tb = safeNum(
+          publicProfiles[b.vendedorId]?.tiempoEntregaPromedioMin || b.tiempoEntregaMin,
+          15
+        );
         if (ta !== tb) return ta - tb;
-        return Number(b.destacada) - Number(a.destacada);
+        return featB - featA;
       }
-      return Number(b.destacada) - Number(a.destacada);
+      return featB - featA;
     });
-  }, [ofertas, selectedGameId, selectedCategory, onlyVerified, searchQuery, publicProfiles, sortBy, config]);
+  }, [
+    ofertas,
+    selectedGameId,
+    selectedCategory,
+    onlyVerified,
+    onlyFavorites,
+    favoriteOfferTargetIds,
+    searchQuery,
+    publicProfiles,
+    sortBy,
+    config,
+  ]);
 
   const handleSignOut = async () => {
     if (fbUser) {
@@ -755,6 +1019,35 @@ export default function App() {
       {fbUser && !fbUser.emailVerified && (
         <div className="bg-[#F0B90B]/10 border-b border-[#F0B90B]/20 px-4 py-2 text-center text-xs text-[#F0B90B]">
           Verifica tu correo electrónico ({fbUser.email}) mediante el enlace enviado a tu bandeja para habilitar privilegios completos.
+        </div>
+      )}
+
+      {/* Live Favorited Seller Online Alert */}
+      {onlineSellerAlert && (
+        <div className="bg-emerald-500/15 border-b border-emerald-500/30 px-4 py-2.5 flex flex-wrap items-center justify-center gap-3 text-xs text-emerald-200">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+            <Bell className="w-3.5 h-3.5 text-emerald-400" />
+            ¡Tu vendedor favorito {onlineSellerAlert.vendedorNombre} se conectó y está en línea ahora!
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('catalogo');
+              setSearchQuery(onlineSellerAlert.vendedorNombre);
+              setOnlineSellerAlert(null);
+            }}
+            className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-semibold hover:bg-emerald-400 cursor-pointer"
+          >
+            Ver ofertas
+          </button>
+          <button
+            type="button"
+            onClick={() => setOnlineSellerAlert(null)}
+            aria-label="Cerrar alerta de vendedor en línea"
+            className="text-slate-300 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -949,6 +1242,25 @@ export default function App() {
                     Solo Verificados
                   </button>
 
+                  {usuario && (
+                    <button
+                      type="button"
+                      onClick={() => setOnlyFavorites((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                        onlyFavorites
+                          ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                          : 'bg-[#111722] border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <Heart
+                        className={`w-3.5 h-3.5 ${
+                          onlyFavorites ? 'fill-rose-400 text-rose-400' : ''
+                        }`}
+                      />
+                      Favoritos ({favoritos.length})
+                    </button>
+                  )}
+
                   {hasActiveFilters && (
                     <button
                       type="button"
@@ -993,6 +1305,8 @@ export default function App() {
                       config={config}
                       sellerProfile={publicProfiles[oferta.vendedorId]}
                       currentUserId={usuario?.uid}
+                      isFavorite={favoriteOfferTargetIds.has(oferta.id)}
+                      onToggleFavorite={handleToggleFavorite}
                       onBuy={(of) => setCheckoutOferta(of)}
                     />
                   ))}
@@ -1024,6 +1338,55 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'perfil' && (
+          usuario ? (
+            <ProfileReferralsView
+              usuario={usuario}
+              config={config}
+              currency={currency}
+              favoritos={favoritos}
+              onGoToSeller={() => setActiveTab('vendedor')}
+              onGoToCatalog={() => setActiveTab('catalogo')}
+            />
+          ) : (
+            <section className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
+              <div className="bg-[#111722] border border-white/10 rounded-xl p-8 space-y-4">
+                <h2 className="text-xl font-bold text-white">Inicia sesión para ver tu Perfil</h2>
+                <p className="text-xs text-slate-400">
+                  Obtén tu enlace único de referidos, revisa tus favoritos y consulta tu reputación en
+                  Veyra.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="px-5 py-2.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs hover:bg-emerald-400 cursor-pointer"
+                >
+                  Iniciar Sesión o Crear Cuenta
+                </button>
+              </div>
+            </section>
+          )
+        )}
+
+        {activeTab === 'como_funciona' && (
+          <HowItWorksView
+            config={config}
+            paymentConfig={paymentConfig}
+            onGoToCatalog={() => {
+              setActiveTab('catalogo');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onGoToReferrals={() => {
+              if (!usuario) {
+                setAuthModalOpen(true);
+              } else {
+                setActiveTab('perfil');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }
+            }}
+          />
+        )}
+
         {activeTab === 'admin' && usuario && isVerifiedAdmin && (
           <AdminDashboard
             usuario={usuario}
@@ -1039,12 +1402,18 @@ export default function App() {
         )}
       </main>
 
-      <Footer />
+      <Footer
+        onOpenHowItWorks={() => {
+          setActiveTab('como_funciona');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
 
       <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
       <CheckoutModal
         oferta={checkoutOferta}
+        sellerProfile={checkoutOferta ? publicProfiles[checkoutOferta.vendedorId] : undefined}
         usuario={usuario}
         config={config}
         paymentConfig={paymentConfig}

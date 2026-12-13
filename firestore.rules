@@ -67,12 +67,49 @@ service cloud.firestore {
         : 3.0;
     }
 
+    function getEscrowHours() {
+      return exists(/databases/$(database)/documents/configuracion/general)
+        && 'tiempoLiberacionEscrowHoras' in get(/databases/$(database)/documents/configuracion/general).data
+        ? int(get(/databases/$(database)/documents/configuracion/general).data.tiempoLiberacionEscrowHoras)
+        : 12;
+    }
+
+    function getFeaturedPriceUSD() {
+      return exists(/databases/$(database)/documents/configuracion/general)
+        && 'destacadoPrecioUSD' in get(/databases/$(database)/documents/configuracion/general).data
+        ? get(/databases/$(database)/documents/configuracion/general).data.destacadoPrecioUSD
+        : 2.0;
+    }
+
     // ------------------------------------------------------------------
     // Validation Blueprints (isValid[Entity])
     // ------------------------------------------------------------------
     function isValidConfigGeneral(data) {
       return data.keys().hasAll(['tasaCOP', 'comisionCompradorPct', 'comisionVendedorPct', 'sandboxMode', 'updatedAt', 'updatedBy'])
-        && data.keys().hasOnly(['tasaCOP', 'comisionCompradorPct', 'comisionVendedorPct', 'sandboxMode', 'nowpaymentsApiKey', 'preferredNetwork', 'paymentMode', 'autoWithdrawEnabled', 'maxAutoWithdrawUSD', 'minWithdrawUSD', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly([
+          'tasaCOP',
+          'comisionCompradorPct',
+          'comisionVendedorPct',
+          'sandboxMode',
+          'nowpaymentsApiKey',
+          'preferredNetwork',
+          'paymentMode',
+          'autoWithdrawEnabled',
+          'maxAutoWithdrawUSD',
+          'minWithdrawUSD',
+          'tiempoLiberacionEscrowHoras',
+          'retiroFeePct',
+          'retiroFeeFijoUSD',
+          'retiroFeeFijoCOP',
+          'referidosActivos',
+          'referidoTipo',
+          'referidoBonoUSD',
+          'referidoPorcentajeComision',
+          'destacadoPrecioUSD',
+          'destacadoDias',
+          'updatedAt',
+          'updatedBy'
+        ])
         && data.tasaCOP is number && data.tasaCOP >= 100 && data.tasaCOP <= 100000
         && data.comisionCompradorPct is number && data.comisionCompradorPct >= 0 && data.comisionCompradorPct <= 25
         && data.comisionVendedorPct is number && data.comisionVendedorPct >= 0 && data.comisionVendedorPct <= 25
@@ -83,6 +120,16 @@ service cloud.firestore {
         && (!('autoWithdrawEnabled' in data) || data.autoWithdrawEnabled is bool)
         && (!('maxAutoWithdrawUSD' in data) || (data.maxAutoWithdrawUSD is number && data.maxAutoWithdrawUSD >= 1 && data.maxAutoWithdrawUSD <= 100000))
         && (!('minWithdrawUSD' in data) || (data.minWithdrawUSD is number && data.minWithdrawUSD >= 1 && data.minWithdrawUSD <= 10000))
+        && (!('tiempoLiberacionEscrowHoras' in data) || (data.tiempoLiberacionEscrowHoras is number && data.tiempoLiberacionEscrowHoras >= 1 && data.tiempoLiberacionEscrowHoras <= 168))
+        && (!('retiroFeePct' in data) || (data.retiroFeePct is number && data.retiroFeePct >= 0 && data.retiroFeePct <= 10))
+        && (!('retiroFeeFijoUSD' in data) || (data.retiroFeeFijoUSD is number && data.retiroFeeFijoUSD >= 0 && data.retiroFeeFijoUSD <= 50))
+        && (!('retiroFeeFijoCOP' in data) || (data.retiroFeeFijoCOP is number && data.retiroFeeFijoCOP >= 0 && data.retiroFeeFijoCOP <= 100000))
+        && (!('referidosActivos' in data) || data.referidosActivos is bool)
+        && (!('referidoTipo' in data) || data.referidoTipo in ['fijo', 'porcentaje'])
+        && (!('referidoBonoUSD' in data) || (data.referidoBonoUSD is number && data.referidoBonoUSD >= 0 && data.referidoBonoUSD <= 50))
+        && (!('referidoPorcentajeComision' in data) || (data.referidoPorcentajeComision is number && data.referidoPorcentajeComision >= 0 && data.referidoPorcentajeComision <= 50))
+        && (!('destacadoPrecioUSD' in data) || (data.destacadoPrecioUSD is number && data.destacadoPrecioUSD >= 0.5 && data.destacadoPrecioUSD <= 100))
+        && (!('destacadoDias' in data) || (data.destacadoDias is int && data.destacadoDias >= 1 && data.destacadoDias <= 90))
         && data.updatedAt is timestamp
         && isValidId(data.updatedBy);
     }
@@ -118,7 +165,32 @@ service cloud.firestore {
 
     function isValidUsuario(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'rol', 'verificado', 'kycEstado', 'saldoDisponible', 'saldoRetenido', 'calificacionPromedio', 'totalResenas', 'ventasCompletadas', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'rol', 'verificado', 'kycEstado', 'saldoDisponible', 'saldoRetenido', 'calificacionPromedio', 'totalResenas', 'ventasCompletadas', 'online', 'lastOrderId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'rol',
+          'verificado',
+          'kycEstado',
+          'saldoDisponible',
+          'saldoRetenido',
+          'calificacionPromedio',
+          'totalResenas',
+          'ventasCompletadas',
+          'tiempoEntregaPromedioMin',
+          'entregasMedidas',
+          'codigoReferido',
+          'referidoPor',
+          'referidoPorCodigo',
+          'bonoReferidoOtorgado',
+          'referidosCompletados',
+          'gananciasReferidosUSD',
+          'online',
+          'lastOrderId',
+          'createdAt',
+          'updatedAt'
+        ])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
@@ -131,6 +203,14 @@ service cloud.firestore {
         && data.calificacionPromedio is number && data.calificacionPromedio >= 0 && data.calificacionPromedio <= 5
         && data.totalResenas is int && data.totalResenas >= 0 && data.totalResenas <= 1000000
         && data.ventasCompletadas is int && data.ventasCompletadas >= 0 && data.ventasCompletadas <= 1000000
+        && (!('tiempoEntregaPromedioMin' in data) || (data.tiempoEntregaPromedioMin is number && data.tiempoEntregaPromedioMin >= 0 && data.tiempoEntregaPromedioMin <= 10080))
+        && (!('entregasMedidas' in data) || (data.entregasMedidas is int && data.entregasMedidas >= 0 && data.entregasMedidas <= 1000000))
+        && (!('codigoReferido' in data) || (isValidId(data.codigoReferido) && data.codigoReferido.size() >= 3 && data.codigoReferido.size() <= 32))
+        && (!('referidoPor' in data) || (data.referidoPor == '' || isValidId(data.referidoPor)))
+        && (!('referidoPorCodigo' in data) || (data.referidoPorCodigo is string && data.referidoPorCodigo.size() <= 32))
+        && (!('bonoReferidoOtorgado' in data) || data.bonoReferidoOtorgado is bool)
+        && (!('referidosCompletados' in data) || (data.referidosCompletados is int && data.referidosCompletados >= 0 && data.referidosCompletados <= 1000000))
+        && (!('gananciasReferidosUSD' in data) || (data.gananciasReferidosUSD is number && data.gananciasReferidosUSD >= 0 && data.gananciasReferidosUSD <= 1000000))
         && (!('online' in data) || data.online is bool)
         && (!('lastOrderId' in data) || isValidId(data.lastOrderId))
         && data.createdAt is timestamp
@@ -139,7 +219,20 @@ service cloud.firestore {
 
     function isValidPerfilPublico(data) {
       return data.keys().hasAll(['uid', 'displayName', 'photoURL', 'verificado', 'calificacionPromedio', 'totalResenas', 'ventasCompletadas', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'verificado', 'calificacionPromedio', 'totalResenas', 'ventasCompletadas', 'online', 'lastOrderId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'photoURL',
+          'verificado',
+          'calificacionPromedio',
+          'totalResenas',
+          'ventasCompletadas',
+          'tiempoEntregaPromedioMin',
+          'entregasMedidas',
+          'online',
+          'lastOrderId',
+          'updatedAt'
+        ])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && data.photoURL is string && data.photoURL.size() <= 500
@@ -147,6 +240,8 @@ service cloud.firestore {
         && data.calificacionPromedio is number && data.calificacionPromedio >= 0 && data.calificacionPromedio <= 5
         && data.totalResenas is int && data.totalResenas >= 0 && data.totalResenas <= 1000000
         && data.ventasCompletadas is int && data.ventasCompletadas >= 0 && data.ventasCompletadas <= 1000000
+        && (!('tiempoEntregaPromedioMin' in data) || (data.tiempoEntregaPromedioMin is number && data.tiempoEntregaPromedioMin >= 0 && data.tiempoEntregaPromedioMin <= 10080))
+        && (!('entregasMedidas' in data) || (data.entregasMedidas is int && data.entregasMedidas >= 0 && data.entregasMedidas <= 1000000))
         && (!('online' in data) || data.online is bool)
         && (!('lastOrderId' in data) || isValidId(data.lastOrderId))
         && data.updatedAt is timestamp;
@@ -168,7 +263,7 @@ service cloud.firestore {
 
     function isValidOferta(data) {
       return data.keys().hasAll(['vendedorId', 'vendedorNombre', 'vendedorVerificado', 'vendedorRating', 'juegoId', 'juegoNombre', 'categoria', 'titulo', 'descripcion', 'precioBase', 'monedaBase', 'tiempoEntregaMin', 'stock', 'destacada', 'activa', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['vendedorId', 'vendedorNombre', 'vendedorVerificado', 'vendedorRating', 'juegoId', 'juegoNombre', 'categoria', 'titulo', 'descripcion', 'precioBase', 'monedaBase', 'tiempoEntregaMin', 'stock', 'destacada', 'activa', 'lastOrderId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['vendedorId', 'vendedorNombre', 'vendedorVerificado', 'vendedorRating', 'juegoId', 'juegoNombre', 'categoria', 'titulo', 'descripcion', 'precioBase', 'monedaBase', 'tiempoEntregaMin', 'stock', 'destacada', 'destacadaHasta', 'activa', 'lastOrderId', 'createdAt', 'updatedAt'])
         && isValidId(data.vendedorId)
         && data.vendedorNombre is string && data.vendedorNombre.size() >= 1 && data.vendedorNombre.size() <= 80
         && data.vendedorVerificado is bool
@@ -183,6 +278,7 @@ service cloud.firestore {
         && data.tiempoEntregaMin is int && data.tiempoEntregaMin >= 1 && data.tiempoEntregaMin <= 10080
         && data.stock is int && data.stock >= 0 && data.stock <= 100000
         && data.destacada is bool
+        && (!('destacadaHasta' in data) || data.destacadaHasta is timestamp)
         && data.activa is bool
         && (!('lastOrderId' in data) || isValidId(data.lastOrderId))
         && data.createdAt is timestamp
@@ -191,7 +287,44 @@ service cloud.firestore {
 
     function isValidOrden(data) {
       return data.keys().hasAll(['compradorId', 'compradorNombre', 'vendedorId', 'vendedorNombre', 'ofertaId', 'ofertaTitulo', 'juegoNombre', 'categoria', 'cantidad', 'precioSubtotalUSD', 'comisionCompradorUSD', 'comisionVendedorUSD', 'montoNetoVendedorUSD', 'totalPagadoUSD', 'tasaCOPSnapshot', 'metodoPago', 'referenciaPago', 'comprobantePagoUrl', 'estado', 'evidenciaEntregaUrl', 'notaEntrega', 'motivoDisputa', 'resolucionAdmin', 'resenado', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['compradorId', 'compradorNombre', 'vendedorId', 'vendedorNombre', 'ofertaId', 'ofertaTitulo', 'juegoNombre', 'categoria', 'cantidad', 'precioSubtotalUSD', 'comisionCompradorUSD', 'comisionVendedorUSD', 'montoNetoVendedorUSD', 'totalPagadoUSD', 'tasaCOPSnapshot', 'metodoPago', 'referenciaPago', 'referenciaPagoNorm', 'comprobantePagoUrl', 'nowpaymentsPaymentId', 'nowpaymentsAddress', 'nowpaymentsPayAmount', 'nowpaymentsPayCurrency', 'nowpaymentsStatus', 'estado', 'evidenciaEntregaUrl', 'notaEntrega', 'motivoDisputa', 'resolucionAdmin', 'resenado', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'compradorId',
+          'compradorNombre',
+          'vendedorId',
+          'vendedorNombre',
+          'ofertaId',
+          'ofertaTitulo',
+          'juegoNombre',
+          'categoria',
+          'cantidad',
+          'precioSubtotalUSD',
+          'comisionCompradorUSD',
+          'comisionVendedorUSD',
+          'montoNetoVendedorUSD',
+          'totalPagadoUSD',
+          'tasaCOPSnapshot',
+          'metodoPago',
+          'referenciaPago',
+          'referenciaPagoNorm',
+          'comprobantePagoUrl',
+          'nowpaymentsPaymentId',
+          'nowpaymentsAddress',
+          'nowpaymentsPayAmount',
+          'nowpaymentsPayCurrency',
+          'nowpaymentsStatus',
+          'estado',
+          'evidenciaEntregaUrl',
+          'notaEntrega',
+          'motivoDisputa',
+          'resolucionAdmin',
+          'resenado',
+          'pagadoAt',
+          'entregadoAt',
+          'completadoAt',
+          'tiempoEntregaRealMin',
+          'createdAt',
+          'updatedAt'
+        ])
         && isValidId(data.compradorId)
         && data.compradorNombre is string && data.compradorNombre.size() >= 1 && data.compradorNombre.size() <= 80
         && isValidId(data.vendedorId)
@@ -223,6 +356,10 @@ service cloud.firestore {
         && data.motivoDisputa is string && data.motivoDisputa.size() <= 600
         && data.resolucionAdmin is string && data.resolucionAdmin.size() <= 600
         && data.resenado is bool
+        && (!('pagadoAt' in data) || data.pagadoAt is timestamp)
+        && (!('entregadoAt' in data) || data.entregadoAt is timestamp)
+        && (!('completadoAt' in data) || data.completadoAt is timestamp)
+        && (!('tiempoEntregaRealMin' in data) || (data.tiempoEntregaRealMin is int && data.tiempoEntregaRealMin >= 0 && data.tiempoEntregaRealMin <= 10080))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -231,7 +368,7 @@ service cloud.firestore {
       return texto is string
         && texto.size() >= 1
         && texto.size() <= 800
-        && !texto.matches('.*(https?://|www\\.|wa\\.me|t\\.me|discord\\.gg|bit\\.ly).*')
+        && !texto.lower().matches('.*(https?://|www\\.|wa\\.me|t\\.me|discord\\.gg|bit\\.ly|por fuera|fuera de la plataforma|fuera de veyra|telegram|whatsapp|whatssap|wsp|wasap|discord|instagram|facebook|nequi directo|binance directo).*')
         && !texto.matches('.*(\\+?[0-9][0-9\\s\\-\\.]{6,}[0-9]).*');
     }
 
@@ -263,26 +400,31 @@ service cloud.firestore {
 
     function isValidIngresoAdmin(data) {
       return data.keys().hasAll(['ordenId', 'vendedorId', 'compradorId', 'comisionCompradorUSD', 'comisionVendedorUSD', 'totalGananciaUSD', 'createdAt'])
-        && data.keys().hasOnly(['ordenId', 'vendedorId', 'compradorId', 'comisionCompradorUSD', 'comisionVendedorUSD', 'totalGananciaUSD', 'createdAt'])
+        && data.keys().hasOnly(['ordenId', 'tipo', 'vendedorId', 'compradorId', 'comisionCompradorUSD', 'comisionVendedorUSD', 'bonoReferidoUSD', 'totalGananciaUSD', 'createdAt'])
         && isValidId(data.ordenId)
+        && (!('tipo' in data) || data.tipo in ['comision_orden', 'oferta_destacada'])
         && isValidId(data.vendedorId)
         && isValidId(data.compradorId)
         && data.comisionCompradorUSD is number && data.comisionCompradorUSD >= 0 && data.comisionCompradorUSD <= 100000
         && data.comisionVendedorUSD is number && data.comisionVendedorUSD >= 0 && data.comisionVendedorUSD <= 100000
+        && (!('bonoReferidoUSD' in data) || (data.bonoReferidoUSD is number && data.bonoReferidoUSD >= 0 && data.bonoReferidoUSD <= 100000))
         && data.totalGananciaUSD is number && data.totalGananciaUSD >= 0 && data.totalGananciaUSD <= 200000
         && data.createdAt is timestamp;
     }
 
     function isValidRetiro(data) {
       return data.keys().hasAll(['vendedorId', 'vendedorNombre', 'montoUSD', 'metodo', 'cuentaDestino', 'tasaCOPSnapshot', 'montoLocalEstimado', 'estado', 'notaAdmin', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['vendedorId', 'vendedorNombre', 'montoUSD', 'metodo', 'cuentaDestino', 'tasaCOPSnapshot', 'montoLocalEstimado', 'estado', 'notaAdmin', 'payoutBatchId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['vendedorId', 'vendedorNombre', 'montoUSD', 'comisionRetiroUSD', 'montoNetoRetiroUSD', 'metodo', 'cuentaDestino', 'tasaCOPSnapshot', 'montoLocalEstimado', 'montoNetoLocalEstimado', 'estado', 'notaAdmin', 'payoutBatchId', 'createdAt', 'updatedAt'])
         && isValidId(data.vendedorId)
         && data.vendedorNombre is string && data.vendedorNombre.size() >= 1 && data.vendedorNombre.size() <= 80
         && data.montoUSD is number && data.montoUSD >= 1 && data.montoUSD <= 100000
+        && (!('comisionRetiroUSD' in data) || (data.comisionRetiroUSD is number && data.comisionRetiroUSD >= 0 && data.comisionRetiroUSD <= 10000))
+        && (!('montoNetoRetiroUSD' in data) || (data.montoNetoRetiroUSD is number && data.montoNetoRetiroUSD > 0 && data.montoNetoRetiroUSD <= 100000))
         && data.metodo in ['USDT_BSC', 'BINANCE_USDT', 'NEQUI_COP', 'BANCOLOMBIA_COP']
         && data.cuentaDestino is string && data.cuentaDestino.size() >= 4 && data.cuentaDestino.size() <= 140
         && data.tasaCOPSnapshot is number && data.tasaCOPSnapshot >= 100 && data.tasaCOPSnapshot <= 100000
         && data.montoLocalEstimado is number && data.montoLocalEstimado >= 0
+        && (!('montoNetoLocalEstimado' in data) || (data.montoNetoLocalEstimado is number && data.montoNetoLocalEstimado >= 0))
         && data.estado in ['pendiente', 'pendiente_revision', 'completado', 'aprobado', 'rechazado']
         && data.notaAdmin is string && data.notaAdmin.size() <= 400
         && (!('payoutBatchId' in data) || (data.payoutBatchId is string && data.payoutBatchId.size() <= 128))
@@ -305,8 +447,54 @@ service cloud.firestore {
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && (!('nombre' in data) || (data.nombre is string && data.nombre.size() <= 80))
-        && (!('permisos' in data) || (data.permisos is list && data.permisos.size() <= 10))
+        && (!('permisos' in data) || (data.permisos is list && data.permisos.size() <= 12))
         && (!('addedBy' in data) || isValidId(data.addedBy))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReferidoCodigo(data) {
+      return data.keys().hasAll(['codigo', 'uid', 'createdAt'])
+        && data.keys().hasOnly(['codigo', 'uid', 'createdAt'])
+        && isValidId(data.codigo) && data.codigo.size() >= 3 && data.codigo.size() <= 32
+        && isValidId(data.uid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReferidoRegistro(data) {
+      return data.keys().hasAll(['inviteeUid', 'referrerUid', 'inviteeNombre', 'codigoUsado', 'completado', 'bonoUSD', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['inviteeUid', 'referrerUid', 'inviteeNombre', 'codigoUsado', 'completado', 'bonoUSD', 'createdAt', 'updatedAt'])
+        && isValidId(data.inviteeUid)
+        && isValidId(data.referrerUid)
+        && data.inviteeUid != data.referrerUid
+        && data.inviteeNombre is string && data.inviteeNombre.size() >= 1 && data.inviteeNombre.size() <= 80
+        && data.codigoUsado is string && data.codigoUsado.size() >= 3 && data.codigoUsado.size() <= 32
+        && data.completado is bool
+        && data.bonoUSD is number && data.bonoUSD >= 0 && data.bonoUSD <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFavorito(data) {
+      return data.keys().hasAll(['tipo', 'targetId', 'titulo', 'vendedorId', 'vendedorNombre', 'createdAt'])
+        && data.keys().hasOnly(['tipo', 'targetId', 'titulo', 'vendedorId', 'vendedorNombre', 'createdAt'])
+        && data.tipo in ['oferta', 'vendedor']
+        && isValidId(data.targetId)
+        && data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 120
+        && isValidId(data.vendedorId)
+        && data.vendedorNombre is string && data.vendedorNombre.size() >= 1 && data.vendedorNombre.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLogAuditoria(data) {
+      return data.keys().hasAll(['tipo', 'referenciaId', 'actorUid', 'actorNombre', 'targetUid', 'montoUSD', 'detalle', 'createdAt'])
+        && data.keys().hasOnly(['tipo', 'referenciaId', 'actorUid', 'actorNombre', 'targetUid', 'montoUSD', 'detalle', 'createdAt'])
+        && data.tipo in ['PAGO_APROBADO', 'LIBERACION_ESCROW', 'DISPUTA_ABIERTA', 'DISPUTA_RESUELTA', 'RETIRO_SOLICITADO', 'RETIRO_PAGADO', 'RETIRO_RECHAZADO', 'BONO_REFERIDO', 'OFERTA_DESTACADA']
+        && isValidId(data.referenciaId)
+        && isValidId(data.actorUid)
+        && data.actorNombre is string && data.actorNombre.size() >= 1 && data.actorNombre.size() <= 80
+        && isValidId(data.targetUid)
+        && data.montoUSD is number && data.montoUSD >= 0 && data.montoUSD <= 1000000
+        && data.detalle is string && data.detalle.size() >= 2 && data.detalle.size() <= 400
         && data.createdAt is timestamp;
     }
 
@@ -368,7 +556,7 @@ service cloud.firestore {
         && existing().email != 'ericsantiagoenriquezgamboa@gmail.com';
     }
 
-    // 4. Usuarios (Blindaje estricto de saldos y roles)
+    // 4. Usuarios (Blindaje estricto de saldos, referidos y roles)
     match /usuarios/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
       allow list: if isSuperAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
@@ -384,6 +572,10 @@ service cloud.firestore {
         && incoming().calificacionPromedio == 0
         && incoming().totalResenas == 0
         && incoming().ventasCompletadas == 0
+        && (!('referidoPor' in incoming()) || incoming().referidoPor != uid)
+        && (!('bonoReferidoOtorgado' in incoming()) || incoming().bonoReferidoOtorgado == false)
+        && (!('referidosCompletados' in incoming()) || incoming().referidosCompletados == 0)
+        && (!('gananciasReferidosUSD' in incoming()) || incoming().gananciasReferidosUSD == 0)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
@@ -402,7 +594,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: SuperAdmin (aprueba pagos -> acredita saldoRetenido, aprueba KYC, resuelve disputas, gestiona roles)
+          // Tier 1: SuperAdmin
           (isSuperAdmin() && (existing().email != 'ericsantiagoenriquezgamboa@gmail.com' || isPrincipalAdmin()))
           // Tier 2a: Edición de perfil propio (bloquea saldos, rol y verificado)
           || (
@@ -418,15 +610,23 @@ service cloud.firestore {
             && existsAfter(/databases/$(database)/documents/solicitudes_kyc/$(uid))
             && getAfter(/databases/$(database)/documents/solicitudes_kyc/$(uid)).data.estado == 'pendiente'
           )
-          // Tier 2c: Liberación atómica Escrow cuando el comprador confirma recepción
+          // Tier 2c: Liberación atómica Escrow (confirmación comprador o liberación automática 12h por vendedor)
           || (
-            incoming().diff(existing()).affectedKeys().hasOnly(['saldoRetenido', 'saldoDisponible', 'ventasCompletadas', 'lastOrderId', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['saldoRetenido', 'saldoDisponible', 'ventasCompletadas', 'tiempoEntregaPromedioMin', 'entregasMedidas', 'lastOrderId', 'updatedAt'])
             && 'lastOrderId' in incoming()
-            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
             && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.vendedorId == uid
             && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'entregado_por_vendedor'
             && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'completado'
             && existsAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId))
+            && (
+              get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
+              || (
+                uid == request.auth.uid
+                && 'entregadoAt' in get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data
+                && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.entregadoAt is timestamp
+                && request.time >= get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.entregadoAt + duration.value(getEscrowHours(), 'h')
+              )
+            )
             && approxEqual(
               incoming().saldoRetenido,
               existing().saldoRetenido - get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.montoNetoVendedorUSD
@@ -446,7 +646,7 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/resenas/$(incoming().lastOrderId)).data.vendedorId == uid
             && incoming().totalResenas == existing().totalResenas + 1
           )
-          // Tier 2e: Descuento atómico al solicitar retiro (solo vendedor verificado dueño)
+          // Tier 2e: Descuento atómico al solicitar retiro
           || (
             isOwner(uid)
             && incoming().diff(existing()).affectedKeys().hasOnly(['saldoDisponible', 'lastOrderId', 'updatedAt'])
@@ -478,9 +678,67 @@ service cloud.firestore {
               existing().saldoRetenido + get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.montoNetoVendedorUSD
             )
           )
+          // Tier 2h: Generación única de código de referido propio
+          || (
+            isOwner(uid)
+            && !('codigoReferido' in existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['codigoReferido', 'updatedAt'])
+          )
+          // Tier 2i: Marcado atómico bonoReferidoOtorgado en el comprador al completar primera compra
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['bonoReferidoOtorgado', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && (!('bonoReferidoOtorgado' in existing()) || existing().bonoReferidoOtorgado == false)
+            && incoming().bonoReferidoOtorgado == true
+            && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'completado'
+            && existsAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId))
+          )
+          // Tier 2j: Acreditación atómica de bono de referido al invitador (descontado del margen admin)
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['saldoDisponible', 'referidosCompletados', 'gananciasReferidosUSD', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && get(/databases/$(database)/documents/usuarios/$(get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId)).data.referidoPor == uid
+            && (!('bonoReferidoOtorgado' in get(/databases/$(database)/documents/usuarios/$(get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId)).data)
+              || get(/databases/$(database)/documents/usuarios/$(get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId)).data.bonoReferidoOtorgado == false)
+            && getAfter(/databases/$(database)/documents/usuarios/$(get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId)).data.bonoReferidoOtorgado == true
+            && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'completado'
+            && existsAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId))
+            && getAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId)).data.bonoReferidoUSD > 0
+            && getAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId)).data.bonoReferidoUSD <= (get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.comisionCompradorUSD + get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.comisionVendedorUSD)
+            && approxEqual(
+              incoming().saldoDisponible,
+              existing().saldoDisponible + getAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId)).data.bonoReferidoUSD
+            )
+            && incoming().referidosCompletados == (('referidosCompletados' in existing()) ? existing().referidosCompletados : 0) + 1
+          )
+          // Tier 2k: Compra atómica de Oferta Destacada desde saldoDisponible
+          || (
+            isOwner(uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['saldoDisponible', 'lastOrderId', 'updatedAt'])
+            && 'lastOrderId' in incoming()
+            && !exists(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId))
+            && getAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId)).data.tipo == 'oferta_destacada'
+            && getAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId)).data.vendedorId == uid
+            && approxEqual(
+              incoming().saldoDisponible,
+              existing().saldoDisponible - getFeaturedPriceUSD()
+            )
+          )
         );
 
       allow delete: if false;
+
+      // 4b. Subcolección de Favoritos del Usuario (ofertas y vendedores para alertas en línea)
+      match /favoritos/{favId} {
+        allow get, list: if isValidId(uid) && isOwner(uid);
+        allow create: if isValidId(uid)
+          && isValidId(favId)
+          && isOwner(uid)
+          && isValidFavorito(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(uid) && isValidId(favId) && isOwner(uid);
+      }
     }
 
     // 5. Perfiles Publicos
@@ -510,12 +768,20 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
           )
           || (
-            incoming().diff(existing()).affectedKeys().hasOnly(['ventasCompletadas', 'lastOrderId', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['ventasCompletadas', 'tiempoEntregaPromedioMin', 'entregasMedidas', 'lastOrderId', 'updatedAt'])
             && 'lastOrderId' in incoming()
-            && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
             && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.vendedorId == uid
             && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'entregado_por_vendedor'
             && getAfter(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.estado == 'completado'
+            && (
+              get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.compradorId == request.auth.uid
+              || (
+                uid == request.auth.uid
+                && 'entregadoAt' in get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data
+                && get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.entregadoAt is timestamp
+                && request.time >= get(/databases/$(database)/documents/ordenes/$(incoming().lastOrderId)).data.entregadoAt + duration.value(getEscrowHours(), 'h')
+              )
+            )
             && incoming().ventasCompletadas == existing().ventasCompletadas + 1
           )
           || (
@@ -605,6 +871,22 @@ service cloud.firestore {
             && incoming().destacada == existing().destacada
             && incoming().diff(existing()).affectedKeys().hasOnly(['juegoId', 'juegoNombre', 'categoria', 'titulo', 'descripcion', 'precioBase', 'monedaBase', 'tiempoEntregaMin', 'stock', 'activa', 'updatedAt'])
           )
+          // Activación atómica de Oferta Destacada pagada desde saldoDisponible
+          || (
+            existing().vendedorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['destacada', 'destacadaHasta', 'lastOrderId', 'updatedAt'])
+            && incoming().destacada == true
+            && 'destacadaHasta' in incoming()
+            && incoming().destacadaHasta > request.time
+            && 'lastOrderId' in incoming()
+            && existsAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId))
+            && getAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId)).data.tipo == 'oferta_destacada'
+            && getAfter(/databases/$(database)/documents/ingresos_admin/$(incoming().lastOrderId)).data.vendedorId == request.auth.uid
+            && approxEqual(
+              get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible - getAfter(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible,
+              getFeaturedPriceUSD()
+            )
+          )
           // Reserva atómica de stock al crear orden en estado verificando_pago
           || (
             incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'lastOrderId', 'updatedAt'])
@@ -622,14 +904,14 @@ service cloud.firestore {
         && (isSuperAdmin() || (isSignedIn() && existing().vendedorId == request.auth.uid));
     }
 
-    // 8. Ordenes (Verificación manual por SuperAdmin -> Escrow -> Entrega -> Completado)
+    // 8. Ordenes (Verificación -> Escrow -> Entrega -> Reloj 12h / Confirmación -> Completado)
     match /ordenes/{ordenId} {
       allow get: if isValidId(ordenId)
         && (isSuperAdmin() || (isSignedIn() && (existing().compradorId == request.auth.uid || existing().vendedorId == request.auth.uid)));
       allow list: if isSuperAdmin()
         || (isSignedIn() && (resource.data.compradorId == request.auth.uid || resource.data.vendedorId == request.auth.uid));
 
-      // Al crear, la orden DEBE nacer en estado 'verificando_pago' (nunca pagado_retenido)
+      // Al crear, la orden DEBE nacer en estado 'verificando_pago'
       allow create: if isValidId(ordenId)
         && isSignedIn()
         && isValidOrden(incoming())
@@ -691,7 +973,8 @@ service cloud.firestore {
             && existing().metodoPago == 'NOWPAYMENTS_AUTO'
             && existing().estado == 'verificando_pago'
             && incoming().estado == 'pagado_retenido'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'nowpaymentsStatus', 'resolucionAdmin', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'nowpaymentsStatus', 'resolucionAdmin', 'pagadoAt', 'updatedAt'])
+            && (!('pagadoAt' in incoming()) || incoming().pagadoAt == request.time)
             && approxEqual(
               getAfter(/databases/$(database)/documents/usuarios/$(existing().vendedorId)).data.saldoRetenido,
               get(/databases/$(database)/documents/usuarios/$(existing().vendedorId)).data.saldoRetenido + existing().montoNetoVendedorUSD
@@ -703,14 +986,24 @@ service cloud.firestore {
             existing().vendedorId == request.auth.uid
             && existing().estado == 'pagado_retenido'
             && incoming().estado == 'entregado_por_vendedor'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'evidenciaEntregaUrl', 'notaEntrega', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'evidenciaEntregaUrl', 'notaEntrega', 'entregadoAt', 'updatedAt'])
+            && (!('entregadoAt' in incoming()) || incoming().entregadoAt == request.time)
           )
-          // Comprador: Confirmar recepción y liberar saldo Escrow
+          // Comprador (en cualquier momento tras entrega) o Vendedor (tras 12h sin disputa): Liberar saldo Escrow
           || (
-            existing().compradorId == request.auth.uid
-            && existing().estado == 'entregado_por_vendedor'
+            existing().estado == 'entregado_por_vendedor'
             && incoming().estado == 'completado'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'completadoAt', 'tiempoEntregaRealMin', 'resolucionAdmin', 'updatedAt'])
+            && (!('completadoAt' in incoming()) || incoming().completadoAt == request.time)
+            && (
+              existing().compradorId == request.auth.uid
+              || (
+                existing().vendedorId == request.auth.uid
+                && 'entregadoAt' in existing()
+                && existing().entregadoAt is timestamp
+                && request.time >= existing().entregadoAt + duration.value(getEscrowHours(), 'h')
+              )
+            )
             && existsAfter(/databases/$(database)/documents/ingresos_admin/$(ordenId))
             && approxEqual(
               getAfter(/databases/$(database)/documents/usuarios/$(existing().vendedorId)).data.saldoDisponible,
@@ -739,7 +1032,7 @@ service cloud.firestore {
 
       allow delete: if false;
 
-      // 8b. Chat en tiempo real dentro de cada orden
+      // 8b. Chat en tiempo real dentro de cada orden (antifraude)
       match /mensajes/{mensajeId} {
         allow get: if isValidId(ordenId) && isValidId(mensajeId) && isSignedIn() && (
           isSuperAdmin()
@@ -786,27 +1079,51 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // 10. Ingresos Admin
-    match /ingresos_admin/{ordenId} {
-      allow get: if isValidId(ordenId) && isSuperAdmin();
+    // 10. Ingresos Admin (comisiones de órdenes y pagos por destacar oferta)
+    match /ingresos_admin/{docId} {
+      allow get: if isValidId(docId) && isSuperAdmin();
       allow list: if isSuperAdmin();
-      allow create: if isValidId(ordenId)
+      allow create: if isValidId(docId)
         && isSignedIn()
         && isValidIngresoAdmin(incoming())
-        && incoming().ordenId == ordenId
+        && incoming().ordenId == docId
         && incoming().createdAt == request.time
         && (
           isSuperAdmin()
           || (
-            exists(/databases/$(database)/documents/ordenes/$(ordenId))
-            && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.compradorId == request.auth.uid
-            && get(/databases/$(database)/documents/ordenes/$(ordenId)).data.estado == 'entregado_por_vendedor'
-            && getAfter(/databases/$(database)/documents/ordenes/$(ordenId)).data.estado == 'completado'
-            && incoming().vendedorId == get(/databases/$(database)/documents/ordenes/$(ordenId)).data.vendedorId
-            && incoming().compradorId == get(/databases/$(database)/documents/ordenes/$(ordenId)).data.compradorId
-            && approxEqual(incoming().comisionCompradorUSD, get(/databases/$(database)/documents/ordenes/$(ordenId)).data.comisionCompradorUSD)
-            && approxEqual(incoming().comisionVendedorUSD, get(/databases/$(database)/documents/ordenes/$(ordenId)).data.comisionVendedorUSD)
-            && approxEqual(incoming().totalGananciaUSD, incoming().comisionCompradorUSD + incoming().comisionVendedorUSD)
+            (!('tipo' in incoming()) || incoming().tipo == 'comision_orden')
+            && exists(/databases/$(database)/documents/ordenes/$(docId))
+            && get(/databases/$(database)/documents/ordenes/$(docId)).data.estado == 'entregado_por_vendedor'
+            && getAfter(/databases/$(database)/documents/ordenes/$(docId)).data.estado == 'completado'
+            && (
+              get(/databases/$(database)/documents/ordenes/$(docId)).data.compradorId == request.auth.uid
+              || (
+                get(/databases/$(database)/documents/ordenes/$(docId)).data.vendedorId == request.auth.uid
+                && 'entregadoAt' in get(/databases/$(database)/documents/ordenes/$(docId)).data
+                && get(/databases/$(database)/documents/ordenes/$(docId)).data.entregadoAt is timestamp
+                && request.time >= get(/databases/$(database)/documents/ordenes/$(docId)).data.entregadoAt + duration.value(getEscrowHours(), 'h')
+              )
+            )
+            && incoming().vendedorId == get(/databases/$(database)/documents/ordenes/$(docId)).data.vendedorId
+            && incoming().compradorId == get(/databases/$(database)/documents/ordenes/$(docId)).data.compradorId
+            && approxEqual(incoming().comisionCompradorUSD, get(/databases/$(database)/documents/ordenes/$(docId)).data.comisionCompradorUSD)
+            && approxEqual(incoming().comisionVendedorUSD, get(/databases/$(database)/documents/ordenes/$(docId)).data.comisionVendedorUSD)
+            && (!('bonoReferidoUSD' in incoming()) || incoming().bonoReferidoUSD <= (incoming().comisionCompradorUSD + incoming().comisionVendedorUSD))
+            && approxEqual(
+              incoming().totalGananciaUSD,
+              (incoming().comisionCompradorUSD + incoming().comisionVendedorUSD) - (('bonoReferidoUSD' in incoming()) ? incoming().bonoReferidoUSD : 0)
+            )
+          )
+          || (
+            'tipo' in incoming()
+            && incoming().tipo == 'oferta_destacada'
+            && incoming().vendedorId == request.auth.uid
+            && incoming().compradorId == request.auth.uid
+            && approxEqual(incoming().totalGananciaUSD, getFeaturedPriceUSD())
+            && approxEqual(
+              get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible - getAfter(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible,
+              getFeaturedPriceUSD()
+            )
           )
         );
       allow update, delete: if false;
@@ -829,6 +1146,7 @@ service cloud.firestore {
         && (
           get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.verificado == true
           || get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol == 'superadmin'
+          || get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible >= incoming().montoUSD
         )
         && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.saldoDisponible >= incoming().montoUSD
         && approxEqual(
@@ -873,6 +1191,64 @@ service cloud.firestore {
         && !exists(/databases/$(database)/documents/referencias_pago/$(refKey))
         && existsAfter(/databases/$(database)/documents/ordenes/$(incoming().ordenId))
         && getAfter(/databases/$(database)/documents/ordenes/$(incoming().ordenId)).data.compradorId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // 13. Códigos Públicos de Referido (lookup sin PII)
+    match /referidos_codigos/{codigo} {
+      allow get: if isValidId(codigo);
+      allow list: if false;
+      allow create: if isValidId(codigo)
+        && isSignedIn()
+        && isValidReferidoCodigo(incoming())
+        && incoming().codigo == codigo
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/referidos_codigos/$(codigo));
+      allow update, delete: if false;
+    }
+
+    // 14. Registro de Referidos (sin PII)
+    match /referidos/{inviteeUid} {
+      allow get: if isValidId(inviteeUid)
+        && (isSuperAdmin() || isOwner(inviteeUid) || (isSignedIn() && existing().referrerUid == request.auth.uid));
+      allow list: if isSuperAdmin()
+        || (isSignedIn() && resource.data.referrerUid == request.auth.uid);
+      allow create: if isValidId(inviteeUid)
+        && isOwner(inviteeUid)
+        && isValidReferidoRegistro(incoming())
+        && incoming().inviteeUid == inviteeUid
+        && incoming().completado == false
+        && incoming().bonoUSD == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteeUid)
+        && isSignedIn()
+        && isValidReferidoRegistro(incoming())
+        && incoming().inviteeUid == existing().inviteeUid
+        && incoming().referrerUid == existing().referrerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            existing().completado == false
+            && incoming().completado == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['completado', 'bonoUSD', 'updatedAt'])
+            && getAfter(/databases/$(database)/documents/usuarios/$(inviteeUid)).data.bonoReferidoOtorgado == true
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 15. Logs de Auditoría Inmutables (write-once, solo lectura SuperAdmin)
+    match /logs_auditoria/{logId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && isValidLogAuditoria(incoming())
+        && incoming().createdAt == request.time
+        && (isSuperAdmin() || incoming().actorUid == request.auth.uid);
       allow update, delete: if false;
     }
   }

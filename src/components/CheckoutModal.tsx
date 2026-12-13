@@ -11,8 +11,10 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  Award,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Loader2,
   Lock,
@@ -31,16 +33,20 @@ import type {
   MetodoPago,
   Moneda,
   Oferta,
+  PerfilPublico,
   Resena,
   Usuario,
 } from '../types';
+import { setAuditLogInTransaction } from '../utils/auditLog';
 import { calculateEscrowBreakdown, formatMoney, fromUSD } from '../utils/currency';
 import { DEFAULT_CONFIG } from '../utils/defaultCatalog';
 import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
+import { getRealDeliveryLabel, getSellerTier } from '../utils/sellerTier';
 import { playNotificationSound } from '../utils/sound';
 
 interface CheckoutModalProps {
   oferta: Oferta | null;
+  sellerProfile?: PerfilPublico;
   usuario: Usuario | null;
   config: ConfiguracionGeneral;
   paymentConfig: ConfiguracionPagos;
@@ -72,6 +78,7 @@ const STATUS_DESCRIPTIONS: Record<string, string> = {
 
 export function CheckoutModal({
   oferta,
+  sellerProfile,
   usuario,
   config,
   paymentConfig,
@@ -166,6 +173,7 @@ export function CheckoutModal({
           tx.update(ordRef, {
             estado: 'pagado_retenido',
             nowpaymentsStatus: finalStatus,
+            pagadoAt: serverTimestamp(),
             resolucionAdmin:
               'Pago confirmado automáticamente por NOWPayments. Saldo retenido en custodia Escrow.',
             updatedAt: serverTimestamp(),
@@ -176,6 +184,20 @@ export function CheckoutModal({
             lastOrderId: ordenId,
             updatedAt: serverTimestamp(),
           });
+
+          setAuditLogInTransaction(
+            tx,
+            {
+              tipo: 'PAGO_APROBADO',
+              referenciaId: ordenId,
+              actorUid: String(ordData.compradorId || usuario?.uid || 'sistema'),
+              actorNombre: String(ordData.compradorNombre || usuario?.displayName || 'Comprador'),
+              targetUid: String(ordData.vendedorId),
+              montoUSD: Number(ordData.totalPagadoUSD || 0),
+              detalle: `Autopago NOWPayments confirmado (${finalStatus}). Neto retenido: ${neto.toFixed(2)} USDT.`,
+            },
+            `pay_${ordenId}`
+          );
         });
 
         playNotificationSound('order');
@@ -187,7 +209,7 @@ export function CheckoutModal({
         );
       }
     },
-    [onOrderCreated]
+    [onOrderCreated, usuario?.displayName, usuario?.uid]
   );
 
   const pollNowpaymentsStatus = useCallback(
@@ -221,7 +243,6 @@ export function CheckoutModal({
     [activeApiKey, confirmAutoPaymentInFirestore]
   );
 
-  // Live 10-second polling while awaiting NOWPayments blockchain confirmation
   useEffect(() => {
     if (!activeAutoOrder) return;
     if (activeAutoOrder.status === 'finished' || activeAutoOrder.status === 'confirmed') {
@@ -240,6 +261,10 @@ export function CheckoutModal({
   const hasNequi = Boolean(
     paymentConfig?.nequiNumero && paymentConfig.nequiNumero.trim().length >= 7
   );
+  const sellerSales = Number(sellerProfile?.ventasCompletadas ?? 0) || 0;
+  const sellerRating = Number(sellerProfile?.calificacionPromedio ?? oferta.vendedorRating ?? 0) || 0;
+  const sellerTier = getSellerTier(sellerSales, sellerRating);
+  const sellerDelivery = getRealDeliveryLabel(sellerProfile, oferta.tiempoEntregaMin);
 
   const handleCopy = async (text: string, key: 'binance' | 'nequi' | 'np_addr' | 'np_amt') => {
     try {
@@ -515,9 +540,19 @@ export function CheckoutModal({
                 : 'Pago Verificado Manualmente'}
             </p>
             <h2 className="text-lg font-bold text-white mt-1">{oferta.titulo}</h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              {oferta.juegoNombre} · {oferta.categoria} · Vendedor: {oferta.vendedorNombre}
-            </p>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400 mt-1">
+              <span>
+                {oferta.juegoNombre} · {oferta.categoria} · {oferta.vendedorNombre}
+              </span>
+              <span className={`inline-flex items-center gap-1 font-medium ${sellerTier.accentClass}`}>
+                <Award className="w-3.5 h-3.5" />
+                {sellerTier.label}
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono-tabular text-slate-300">
+                <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                {sellerDelivery.text}
+              </span>
+            </div>
           </div>
           <button
             type="button"

@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { CheckCircle2, FileText, Lock, ShieldCheck, Truck, X } from 'lucide-react';
 
-export function Footer() {
+interface FooterProps {
+  onOpenHowItWorks?: () => void;
+}
+
+export function Footer({ onOpenHowItWorks }: FooterProps) {
   const [termsOpen, setTermsOpen] = useState(false);
 
   return (
@@ -21,7 +25,7 @@ export function Footer() {
                 </h2>
               </div>
               <span className="text-xs text-slate-400">
-                Fondos resguardados hasta confirmar entrega en el juego
+                Fondos resguardados hasta confirmar entrega o reloj de 12 horas
               </span>
             </div>
 
@@ -32,9 +36,8 @@ export function Footer() {
                   <span>1. Pago Verificado en Custodia</span>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Realizas el pago mediante Binance Pay o Nequi y adjuntas tu comprobante. Nuestro
-                  equipo valida la transacción y protege los fondos en garantía antes de habilitar al
-                  vendedor.
+                  Realizas el pago automático con USDT (NOWPayments) o mediante Binance Pay / Nequi
+                  con comprobante. Los fondos quedan en garantía antes de habilitar la entrega.
                 </p>
               </div>
 
@@ -44,20 +47,19 @@ export function Footer() {
                   <span>2. Entrega Directa con Respaldo</span>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Vendedores verificados con KYC entregan las monedas, cuentas o recargas en el
-                  juego, coordinando por el chat privado anti-fugas y subiendo evidencia fotográfica.
+                  Vendedores verificados con rangos de confianza entregan las monedas, cuentas o
+                  recargas en el juego, coordinando por el chat privado antifraude con evidencia.
                 </p>
               </div>
 
               <div className="rounded-xl bg-[#111722] border border-white/10 p-5 space-y-2">
                 <div className="flex items-center gap-2 text-sm font-bold text-white">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>3. Liberación o Mediación</span>
+                  <span>3. Liberación 12h o Mediación</span>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Solo cuando confirmas la recepción liberamos el pago al vendedor. Si surge algún
-                  inconveniente, abres una disputa y el equipo de soporte resuelve con base en la
-                  evidencia.
+                  Confirmas al instante o cuentas con 12 horas tras la entrega para abrir disputa si
+                  algo falla. Los vendedores verificados retiran en 2 a 6 horas o en automático.
                 </p>
               </div>
             </div>
@@ -73,6 +75,16 @@ export function Footer() {
             </div>
 
             <div className="flex flex-wrap items-center gap-4">
+              {onOpenHowItWorks && (
+                <button
+                  type="button"
+                  onClick={onOpenHowItWorks}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200 hover:text-emerald-400 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  Cómo funciona y FAQ
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setTermsOpen(true)}

@@ -3,7 +3,13 @@ import { useState } from 'react';
 import type { Moneda, Usuario } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
-export type ActiveTab = 'catalogo' | 'ordenes' | 'vendedor' | 'admin';
+export type ActiveTab =
+  | 'catalogo'
+  | 'ordenes'
+  | 'vendedor'
+  | 'perfil'
+  | 'como_funciona'
+  | 'admin';
 
 interface NavbarProps {
   activeTab: ActiveTab;
@@ -39,12 +45,14 @@ export function Navbar({
       visible: Boolean(usuario),
     },
     { id: 'vendedor', label: 'Vender', visible: true },
+    { id: 'perfil', label: 'Referidos', visible: Boolean(usuario) },
+    { id: 'como_funciona', label: 'Cómo funciona', visible: true },
     { id: 'admin', label: 'SuperAdmin', visible: canSeeAdmin },
   ];
 
   return (
     <header className="sticky top-0 z-40 bg-[#090D12]/95 backdrop-blur-md border-b border-white/10">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-8">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
           type="button"
@@ -58,7 +66,7 @@ export function Navbar({
         </button>
 
         {/* Zone 2: Concise single-line navigation links */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+        <nav className="hidden lg:flex items-center gap-5 text-sm font-medium">
           {navItems
             .filter((item) => item.visible)
             .map((item) => {
@@ -119,7 +127,7 @@ export function Navbar({
             <div className="hidden sm:flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => onSelectTab(canSeeAdmin ? 'admin' : 'vendedor')}
+                onClick={() => onSelectTab('perfil')}
                 className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#111722] border border-white/10 text-xs text-slate-200 hover:border-white/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {usuario.verificado && <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />}
@@ -151,7 +159,7 @@ export function Navbar({
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label="Menú"
-            className="md:hidden p-2 rounded-lg border border-white/10 text-slate-300 hover:text-white"
+            className="lg:hidden p-2 rounded-lg border border-white/10 text-slate-300 hover:text-white"
           >
             {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
@@ -160,7 +168,7 @@ export function Navbar({
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
-        <div className="md:hidden border-t border-white/10 bg-[#111722] px-4 py-3 space-y-2">
+        <div className="lg:hidden border-t border-white/10 bg-[#111722] px-4 py-3 space-y-2">
           <div className="flex flex-wrap gap-2">
             {navItems
               .filter((item) => item.visible)

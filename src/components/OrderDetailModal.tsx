@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addDoc,
   collection,
@@ -23,11 +23,12 @@ import {
   Send,
   ShieldAlert,
   Star,
+  Timer,
   Upload,
   X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db } from '../firebase';
 import type {
   ConfiguracionGeneral,
   MensajeOrden,
@@ -36,9 +37,11 @@ import type {
   PerfilPublico,
   Usuario,
 } from '../types';
-import { validateChatMessage } from '../utils/chatFilter';
+import { setAuditLogInTransaction } from '../utils/auditLog';
+import { getLiveChatScamWarning, validateChatMessage } from '../utils/chatFilter';
 import { formatMoney, fromUSD } from '../utils/currency';
 import { DEFAULT_CONFIG } from '../utils/defaultCatalog';
+import { completeOrderEscrowTransaction } from '../utils/escrowCompletion';
 import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
 import { playNotificationSound } from '../utils/sound';
 
@@ -60,6 +63,14 @@ const ESTADO_LABELS: Record<Orden['estado'], { label: string; color: string }> =
   reembolsado: { label: 'Reembolsado al comprador', color: 'text-slate-400' },
   pago_rechazado: { label: 'Pago Rechazado · Comprobante inválido', color: 'text-rose-400' },
 };
+
+function formatCountdown(msRemaining: number): string {
+  const totalSec = Math.max(0, Math.floor(msRemaining / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 export function OrderDetailModal({
   ordenId,
@@ -94,11 +105,25 @@ export function OrderDetailModal({
   const [liveNpStatus, setLiveNpStatus] = useState('');
   const [checkingNp, setCheckingNp] = useState(false);
   const [copiedNpKey, setCopiedNpKey] = useState<'addr' | 'amt' | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const knownMsgIdsRef = useRef<Set<string>>(new Set());
   const initialMsgLoadedRef = useRef(false);
   const confirmingNpRef = useRef(false);
+
+  const escrowHours = Math.max(
+    1,
+    Math.floor(Number(config?.tiempoLiberacionEscrowHoras ?? DEFAULT_CONFIG.tiempoLiberacionEscrowHoras) || 12)
+  );
+
+  // Live 1s clock for the 12-hour Escrow release countdown
+  useEffect(() => {
+    if (!orden || orden.estado !== 'entregado_por_vendedor') return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [orden?.id, orden?.estado]);
 
   useEffect(() => {
     knownMsgIdsRef.current = new Set();
@@ -157,6 +182,11 @@ export function OrderDetailModal({
           motivoDisputa: String(d.motivoDisputa || ''),
           resolucionAdmin: String(d.resolucionAdmin || ''),
           resenado: Boolean(d.resenado),
+          pagadoAt: d.pagadoAt as Orden['pagadoAt'],
+          entregadoAt: d.entregadoAt as Orden['entregadoAt'],
+          completadoAt: d.completadoAt as Orden['completadoAt'],
+          tiempoEntregaRealMin:
+            d.tiempoEntregaRealMin !== undefined ? Number(d.tiempoEntregaRealMin) : undefined,
           createdAt: d.createdAt as Orden['createdAt'],
           updatedAt: d.updatedAt as Orden['updatedAt'],
         });
@@ -239,6 +269,7 @@ export function OrderDetailModal({
               tx.update(ordRef, {
                 estado: 'pagado_retenido',
                 nowpaymentsStatus: nextStatus,
+                pagadoAt: serverTimestamp(),
                 resolucionAdmin:
                   'Pago verificado automáticamente vía NOWPayments. Saldo retenido en custodia Escrow.',
                 updatedAt: serverTimestamp(),
@@ -248,6 +279,20 @@ export function OrderDetailModal({
                 lastOrderId: targetOrden.id,
                 updatedAt: serverTimestamp(),
               });
+
+              setAuditLogInTransaction(
+                tx,
+                {
+                  tipo: 'PAGO_APROBADO',
+                  referenciaId: targetOrden.id,
+                  actorUid: usuario.uid,
+                  actorNombre: usuario.displayName,
+                  targetUid: targetOrden.vendedorId,
+                  montoUSD: targetOrden.totalPagadoUSD,
+                  detalle: `Autopago NOWPayments confirmado (${nextStatus}).`,
+                },
+                `pay_${targetOrden.id}`
+              );
             });
             playNotificationSound('order');
           } catch (txErr) {
@@ -263,7 +308,7 @@ export function OrderDetailModal({
         setCheckingNp(false);
       }
     },
-    [config.nowpaymentsApiKey, usuario.uid]
+    [config.nowpaymentsApiKey, usuario.displayName, usuario.uid]
   );
 
   useEffect(() => {
@@ -283,6 +328,22 @@ export function OrderDetailModal({
 
     return () => window.clearInterval(timer);
   }, [orden, usuario.uid, checkNowpaymentsOrder]);
+
+  const liveChatWarning = useMemo(() => getLiveChatScamWarning(chatText), [chatText]);
+
+  const escrowCountdown = useMemo(() => {
+    if (!orden || orden.estado !== 'entregado_por_vendedor') return null;
+    const deliveredAtMs =
+      orden.entregadoAt?.toMillis?.() ?? orden.updatedAt?.toMillis?.() ?? null;
+    if (!deliveredAtMs) return null;
+    const releaseAtMs = deliveredAtMs + escrowHours * 3600 * 1000;
+    const remainingMs = releaseAtMs - nowMs;
+    return {
+      remainingMs,
+      canAutoRelease: remainingMs <= 0 && Boolean(orden.entregadoAt),
+      formatted: formatCountdown(remainingMs),
+    };
+  }, [orden, escrowHours, nowMs]);
 
   if (!ordenId || !orden) return null;
 
@@ -335,7 +396,7 @@ export function OrderDetailModal({
       });
       setChatText('');
     } catch (err) {
-      setChatError('No se pudo enviar el mensaje. Verifica que no incluya enlaces ni teléfonos.');
+      setChatError('No se pudo enviar el mensaje. Verifica que no incluya enlaces ni palabras bloqueadas.');
       console.error(err);
     } finally {
       setSendingMsg(false);
@@ -357,6 +418,7 @@ export function OrderDetailModal({
         estado: 'entregado_por_vendedor',
         evidenciaEntregaUrl: evidenciaUrl,
         notaEntrega: notaEntrega.trim() || 'Artículo entregado dentro del juego.',
+        entregadoAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -366,72 +428,24 @@ export function OrderDetailModal({
     }
   };
 
-  const handleConfirmReception = async () => {
-    if (!isBuyer || orden.estado !== 'entregado_por_vendedor') return;
+  const handleConfirmReception = async (isAuto12h = false) => {
+    if (orden.estado !== 'entregado_por_vendedor') return;
+    if (!isAuto12h && !isBuyer) return;
+    if (isAuto12h && !isSeller) return;
     setActionError('');
     setSubmittingAction(true);
     try {
-      const ordenRef = doc(db, 'ordenes', orden.id);
-      const sellerRef = doc(db, 'usuarios', orden.vendedorId);
-      const sellerPublicRef = doc(db, 'perfiles_publicos', orden.vendedorId);
-      const ingresoRef = doc(db, 'ingresos_admin', orden.id);
-
-      await runTransaction(db, async (tx) => {
-        const [ordSnap, sellerSnap, pubSnap] = await Promise.all([
-          tx.get(ordenRef),
-          tx.get(sellerRef),
-          tx.get(sellerPublicRef),
-        ]);
-
-        if (!ordSnap.exists() || ordSnap.data().estado !== 'entregado_por_vendedor') {
-          throw new Error('La orden no está lista para confirmar recepción.');
-        }
-        if (!sellerSnap.exists()) {
-          throw new Error('Cuenta de vendedor no encontrada.');
-        }
-
-        const sellerData = sellerSnap.data();
-        const newRetenido = Math.max(
-          0,
-          Number((Number(sellerData.saldoRetenido || 0) - orden.montoNetoVendedorUSD).toFixed(4))
-        );
-        const newDisponible = Number(
-          (Number(sellerData.saldoDisponible || 0) + orden.montoNetoVendedorUSD).toFixed(4)
-        );
-        const nextSales = Number(sellerData.ventasCompletadas || 0) + 1;
-
-        tx.update(ordenRef, {
-          estado: 'completado',
-          updatedAt: serverTimestamp(),
-        });
-
-        tx.update(sellerRef, {
-          saldoRetenido: newRetenido,
-          saldoDisponible: newDisponible,
-          ventasCompletadas: nextSales,
-          lastOrderId: orden.id,
-          updatedAt: serverTimestamp(),
-        });
-
-        if (pubSnap.exists()) {
-          tx.update(sellerPublicRef, {
-            ventasCompletadas: Number(pubSnap.data().ventasCompletadas || 0) + 1,
-            lastOrderId: orden.id,
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        tx.set(ingresoRef, {
-          ordenId: orden.id,
-          vendedorId: orden.vendedorId,
-          compradorId: orden.compradorId,
-          comisionCompradorUSD: orden.comisionCompradorUSD,
-          comisionVendedorUSD: orden.comisionVendedorUSD,
-          totalGananciaUSD: Number(
-            (orden.comisionCompradorUSD + orden.comisionVendedorUSD).toFixed(4)
-          ),
-          createdAt: serverTimestamp(),
-        });
+      await completeOrderEscrowTransaction({
+        orden,
+        actorUid: usuario.uid,
+        actorNombre: usuario.displayName,
+        config,
+        reasonLabel: isAuto12h
+          ? `Liberación automática tras ${escrowHours}h sin disputa`
+          : 'Confirmación de recepción por el comprador',
+        resolucionAdmin: isAuto12h
+          ? `Escrow liberado automáticamente al cumplirse ${escrowHours} horas tras la entrega sin disputa.`
+          : undefined,
       });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Error liberando fondos Escrow.');
@@ -449,10 +463,26 @@ export function OrderDetailModal({
     setActionError('');
     setSubmittingAction(true);
     try {
-      await updateDoc(doc(db, 'ordenes', orden.id), {
-        estado: 'en_disputa',
-        motivoDisputa: motivoDisputa.trim(),
-        updatedAt: serverTimestamp(),
+      const reason = motivoDisputa.trim();
+      await runTransaction(db, async (tx) => {
+        tx.update(doc(db, 'ordenes', orden.id), {
+          estado: 'en_disputa',
+          motivoDisputa: reason,
+          updatedAt: serverTimestamp(),
+        });
+        setAuditLogInTransaction(
+          tx,
+          {
+            tipo: 'DISPUTA_ABIERTA',
+            referenciaId: orden.id,
+            actorUid: usuario.uid,
+            actorNombre: usuario.displayName,
+            targetUid: orden.vendedorId,
+            montoUSD: orden.montoNetoVendedorUSD,
+            detalle: `Disputa abierta por comprador: ${reason.slice(0, 260)}`,
+          },
+          `disp_${orden.id}`
+        );
       });
       setShowDisputeForm(false);
     } catch (err) {
@@ -705,7 +735,7 @@ export function OrderDetailModal({
             ))}
 
           {orden.estado === 'entregado_por_vendedor' && (
-            <div className="p-4 rounded-lg bg-emerald-500/10 border border-emerald-500/25 space-y-2">
+            <div className="p-4 rounded-lg bg-emerald-500/10 border border-emerald-500/25 space-y-3">
               <div className="text-xs font-semibold text-emerald-300">
                 Respaldo de entrega del vendedor
               </div>
@@ -726,6 +756,37 @@ export function OrderDetailModal({
                   </span>
                 </button>
               )}
+
+              {/* 12-hour Escrow Release Clock */}
+              {escrowCountdown && (
+                <div className="p-3 rounded-lg bg-[#090D12] border border-white/10 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-slate-300">
+                      <Timer className="w-3.5 h-3.5 text-[#F0B90B]" />
+                      Reloj de liberación Escrow ({escrowHours}h)
+                    </span>
+                    <span className="font-mono-tabular font-bold text-[#F0B90B]">
+                      {escrowCountdown.canAutoRelease ? '00:00:00 · Listo' : escrowCountdown.formatted}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Si no se abre disputa dentro de {escrowHours} horas desde la entrega, los fondos
+                    se liberan automáticamente al vendedor.
+                  </p>
+                  {isSeller && escrowCountdown.canAutoRelease && (
+                    <button
+                      type="button"
+                      disabled={submittingAction}
+                      onClick={() => void handleConfirmReception(true)}
+                      className="w-full py-2 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
+                    >
+                      {submittingAction
+                        ? 'Liberando Escrow...'
+                        : 'Liberar Escrow Automático (plazo cumplido)'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -741,7 +802,7 @@ export function OrderDetailModal({
 
           {orden.resolucionAdmin && (
             <div className="p-4 rounded-lg bg-[#090D12] border border-white/10 text-xs text-slate-300">
-              <span className="text-slate-400 font-semibold block mb-1">Resolución SuperAdmin:</span>
+              <span className="text-slate-400 font-semibold block mb-1">Resolución / Escrow:</span>
               {orden.resolucionAdmin}
             </div>
           )}
@@ -752,7 +813,7 @@ export function OrderDetailModal({
             </div>
           )}
 
-          {/* Seller action: mark as delivered (only once payment is verified -> pagado_retenido) */}
+          {/* Seller action: mark as delivered */}
           {isSeller && orden.estado === 'pagado_retenido' && (
             <form onSubmit={handleMarkDelivered} className="space-y-3 pt-2 border-t border-white/10">
               <h3 className="text-sm font-semibold text-white">Entregar pedido</h3>
@@ -804,7 +865,7 @@ export function OrderDetailModal({
                 <button
                   type="button"
                   disabled={submittingAction}
-                  onClick={handleConfirmReception}
+                  onClick={() => void handleConfirmReception(false)}
                   className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
@@ -894,8 +955,8 @@ export function OrderDetailModal({
           )}
         </div>
 
-        {/* Right: Real-time Anti-Leak Chat */}
-        <div className="lg:col-span-6 flex flex-col h-[440px] lg:h-[540px] bg-[#090D12]">
+        {/* Right: Real-time Anti-Scam Chat */}
+        <div className="lg:col-span-6 flex flex-col h-[460px] lg:h-[560px] bg-[#090D12]">
           <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10 bg-[#111722]">
             <div>
               <div className="flex items-center gap-2.5">
@@ -908,7 +969,7 @@ export function OrderDetailModal({
                 )}
               </div>
               <p className="text-[11px] text-slate-400">
-                Enlaces externos y teléfonos bloqueados automáticamente.
+                Filtro antifraude activo: links, teléfonos y pagos por fuera bloqueados.
               </p>
             </div>
             <button
@@ -980,9 +1041,10 @@ export function OrderDetailModal({
             </div>
           ) : (
             <form onSubmit={handleSendMessage} className="p-3.5 border-t border-white/10 bg-[#111722] space-y-2">
-              {chatError && (
-                <div className="text-[11px] text-rose-400 bg-rose-500/10 px-2.5 py-1.5 rounded border border-rose-500/20">
-                  {chatError}
+              {(liveChatWarning || chatError) && (
+                <div className="flex items-start gap-2 text-[11px] text-amber-200 bg-rose-500/15 px-3 py-2 rounded-lg border border-rose-500/30">
+                  <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>{liveChatWarning || chatError}</span>
                 </div>
               )}
               <div className="flex items-center gap-2">
@@ -990,13 +1052,16 @@ export function OrderDetailModal({
                   type="text"
                   maxLength={800}
                   value={chatText}
-                  onChange={(e) => setChatText(e.target.value)}
-                  placeholder="Escribe un mensaje (sin links ni teléfonos)..."
+                  onChange={(e) => {
+                    setChatText(e.target.value);
+                    if (chatError) setChatError('');
+                  }}
+                  placeholder="Escribe un mensaje (sin links, redes ni pagos por fuera)..."
                   className="flex-1 px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
                 />
                 <button
                   type="submit"
-                  disabled={sendingMsg || !chatText.trim()}
+                  disabled={sendingMsg || !chatText.trim() || Boolean(liveChatWarning)}
                   className="p-2.5 rounded-lg bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
                   aria-label="Enviar"
                 >

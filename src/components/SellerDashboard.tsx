@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Timestamp,
   addDoc,
   collection,
   deleteDoc,
@@ -17,6 +18,7 @@ import {
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Award,
   BadgeCheck,
   Clock,
   Download,
@@ -27,6 +29,7 @@ import {
   Trash2,
   Upload,
   Wallet,
+  Zap,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
@@ -42,8 +45,11 @@ import type {
   Usuario,
 } from '../types';
 import { CATEGORIAS_OFERTA } from '../types';
+import { setAuditLogInTransaction } from '../utils/auditLog';
 import { formatMoney, fromUSD } from '../utils/currency';
+import { DEFAULT_CONFIG } from '../utils/defaultCatalog';
 import { compressImageToBase64, isImageFile } from '../utils/imageCompression';
+import { getRealDeliveryLabel, getSellerTier, isOfferFeaturedActive } from '../utils/sellerTier';
 
 interface SellerDashboardProps {
   usuario: Usuario | null;
@@ -84,6 +90,7 @@ export function SellerDashboard({
   const [stock, setStock] = useState('5');
   const [offerLoading, setOfferLoading] = useState(false);
   const [offerMsg, setOfferMsg] = useState('');
+  const [boostingOfferId, setBoostingOfferId] = useState<string | null>(null);
 
   // Withdrawals
   const [retiros, setRetiros] = useState<Retiro[]>([]);
@@ -189,7 +196,9 @@ export function SellerDashboard({
         id: `ret-${r.id}`,
         tipo: 'retiro' as const,
         titulo: `Retiro · ${r.metodo === 'USDT_BSC' ? 'USDT (BEP20)' : r.metodo}`,
-        detalle: `Destino: ${r.cuentaDestino || ''}`,
+        detalle: `Destino: ${r.cuentaDestino || ''}${
+          r.montoNetoRetiroUSD ? ` · Neto: ${Number(r.montoNetoRetiroUSD).toFixed(2)} USD` : ''
+        }`,
         montoUSD: Number(r.montoUSD ?? 0) || 0,
         signo: '-' as const,
         estadoLabel,
@@ -200,6 +209,46 @@ export function SellerDashboard({
 
     return [...saleItems, ...withdrawalItems].sort((a, b) => b.timestampMs - a.timestampMs);
   }, [sellerOrders, retiros]);
+
+  const safeTasaCOP = Number(config?.tasaCOP ?? DEFAULT_CONFIG.tasaCOP) || 4200;
+  const retiroFeePct = Number(config?.retiroFeePct ?? DEFAULT_CONFIG.retiroFeePct);
+  const retiroFeeFijoUSD = Number(config?.retiroFeeFijoUSD ?? DEFAULT_CONFIG.retiroFeeFijoUSD);
+  const retiroFeeFijoCOP = Number(config?.retiroFeeFijoCOP ?? DEFAULT_CONFIG.retiroFeeFijoCOP);
+  const featuredPriceUSD = Number(config?.destacadoPrecioUSD ?? DEFAULT_CONFIG.destacadoPrecioUSD) || 2;
+  const featuredDays = Math.max(1, Math.floor(Number(config?.destacadoDias ?? DEFAULT_CONFIG.destacadoDias) || 7));
+
+  const withdrawalPreview = useMemo(() => {
+    const grossUSD = Number(retiroMontoUSD);
+    if (!Number.isFinite(grossUSD) || grossUSD <= 0) return null;
+    const isCrypto = retiroMetodo === 'USDT_BSC' || retiroMetodo === 'BINANCE_USDT';
+    if (isCrypto) {
+      const feeUSD = Number((grossUSD * (retiroFeePct / 100) + retiroFeeFijoUSD).toFixed(4));
+      const netUSD = Number((grossUSD - feeUSD).toFixed(4));
+      return {
+        isCrypto: true,
+        grossUSD,
+        feeUSD,
+        netUSD,
+        grossLocal: grossUSD,
+        feeLocal: feeUSD,
+        netLocal: netUSD,
+      };
+    }
+    const grossCOP = grossUSD * safeTasaCOP;
+    const feeCOP = Math.round(grossCOP * (retiroFeePct / 100) + retiroFeeFijoCOP);
+    const netCOP = Math.round(grossCOP - feeCOP);
+    const feeUSD = Number((feeCOP / safeTasaCOP).toFixed(4));
+    const netUSD = Number((grossUSD - feeUSD).toFixed(4));
+    return {
+      isCrypto: false,
+      grossUSD,
+      feeUSD,
+      netUSD,
+      grossLocal: Math.round(grossCOP),
+      feeLocal: feeCOP,
+      netLocal: netCOP,
+    };
+  }, [retiroMontoUSD, retiroMetodo, retiroFeePct, retiroFeeFijoUSD, retiroFeeFijoCOP, safeTasaCOP]);
 
   if (!usuario) {
     return (
@@ -323,6 +372,81 @@ export function SellerDashboard({
     }
   };
 
+  const handleBoostOffer = async (oferta: Oferta) => {
+    if (safeSaldoDisponible < featuredPriceUSD) {
+      setOfferMsg(
+        `Necesitas $${featuredPriceUSD.toFixed(2)} USD en Saldo Disponible para destacar esta oferta.`
+      );
+      return;
+    }
+    setOfferMsg('');
+    setBoostingOfferId(oferta.id);
+    const boostId = `boost_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const untilTs = Timestamp.fromMillis(Date.now() + featuredDays * 86400000);
+    try {
+      await runTransaction(db, async (tx) => {
+        const userRef = doc(db, 'usuarios', usuario.uid);
+        const offerRef = doc(db, 'ofertas', oferta.id);
+        const ingresoRef = doc(db, 'ingresos_admin', boostId);
+
+        const [userSnap, offerSnap] = await Promise.all([tx.get(userRef), tx.get(offerRef)]);
+        if (!userSnap.exists() || !offerSnap.exists()) {
+          throw new Error('Usuario u oferta no encontrados.');
+        }
+        const avail = Number(userSnap.data().saldoDisponible || 0);
+        if (avail < featuredPriceUSD) {
+          throw new Error('Saldo disponible insuficiente para destacar la oferta.');
+        }
+
+        tx.update(userRef, {
+          saldoDisponible: Number((avail - featuredPriceUSD).toFixed(4)),
+          lastOrderId: boostId,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.update(offerRef, {
+          destacada: true,
+          destacadaHasta: untilTs,
+          lastOrderId: boostId,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(ingresoRef, {
+          ordenId: boostId,
+          tipo: 'oferta_destacada',
+          vendedorId: usuario.uid,
+          compradorId: usuario.uid,
+          comisionCompradorUSD: 0,
+          comisionVendedorUSD: featuredPriceUSD,
+          bonoReferidoUSD: 0,
+          totalGananciaUSD: featuredPriceUSD,
+          createdAt: serverTimestamp(),
+        });
+
+        setAuditLogInTransaction(
+          tx,
+          {
+            tipo: 'OFERTA_DESTACADA',
+            referenciaId: oferta.id,
+            actorUid: usuario.uid,
+            actorNombre: usuario.displayName,
+            targetUid: oferta.id,
+            montoUSD: featuredPriceUSD,
+            detalle: `Oferta "${oferta.titulo}" destacada por ${featuredDays} días.`,
+          },
+          `log_${boostId}`
+        );
+      });
+      setOfferMsg(
+        `¡Oferta "${oferta.titulo}" destacada por ${featuredDays} días! Ahora aparece arriba en el catálogo.`
+      );
+    } catch (err) {
+      setOfferMsg(err instanceof Error ? err.message : 'No se pudo destacar la oferta.');
+    } finally {
+      setBoostingOfferId(null);
+    }
+  };
+
   const handleUpdateStock = async (oferta: Oferta, delta: number) => {
     const nextStock = Math.max(0, oferta.stock + delta);
     try {
@@ -346,12 +470,13 @@ export function SellerDashboard({
   const minWithdrawUSD = Math.max(1, Number(config?.minWithdrawUSD ?? 5) || 5);
   const maxAutoWithdrawUSD = Math.max(1, Number(config?.maxAutoWithdrawUSD ?? 50) || 50);
   const autoWithdrawActive = config?.autoWithdrawEnabled ?? true;
-  const safeTasaCOP = Number(config?.tasaCOP ?? 4200) || 4200;
   const safeSaldoDisponible = Number(usuario?.saldoDisponible ?? 0) || 0;
   const safeSaldoRetenido = Number(usuario?.saldoRetenido ?? 0) || 0;
   const safeVentasCompletadas = Number(usuario?.ventasCompletadas ?? 0) || 0;
   const safeCalificacion = Number(usuario?.calificacionPromedio ?? 0) || 0;
   const safeTotalResenas = Number(usuario?.totalResenas ?? 0) || 0;
+  const sellerTier = getSellerTier(safeVentasCompletadas, safeCalificacion);
+  const sellerDelivery = getRealDeliveryLabel(usuario);
 
   const handleExportWalletCsv = () => {
     const rows: string[][] = [
@@ -396,6 +521,11 @@ export function SellerDashboard({
       setRetiroMsg('Saldo disponible insuficiente.');
       return;
     }
+    if (!withdrawalPreview || withdrawalPreview.netUSD <= 0 || withdrawalPreview.netLocal <= 0) {
+      setRetiroIsError(true);
+      setRetiroMsg('El monto neto tras la tarifa de retiro debe ser mayor a cero.');
+      return;
+    }
     if (retiroMetodo === 'USDT_BSC' && !/^0x[a-fA-F0-9]{40}$/.test(destino)) {
       setRetiroIsError(true);
       setRetiroMsg(
@@ -427,13 +557,13 @@ export function SellerDashboard({
           vendedorId: usuario.uid,
           vendedorNombre: usuario.displayName,
           montoUSD: Number(montoUSD.toFixed(2)),
+          comisionRetiroUSD: withdrawalPreview.feeUSD,
+          montoNetoRetiroUSD: Number(withdrawalPreview.netUSD.toFixed(2)),
           metodo: retiroMetodo,
           cuentaDestino: destino,
           tasaCOPSnapshot: safeTasaCOP,
-          montoLocalEstimado:
-            retiroMetodo === 'USDT_BSC' || retiroMetodo === 'BINANCE_USDT'
-              ? Number(montoUSD.toFixed(2))
-              : Math.round(montoUSD * safeTasaCOP),
+          montoLocalEstimado: withdrawalPreview.grossLocal,
+          montoNetoLocalEstimado: withdrawalPreview.netLocal,
           estado: shouldAutoPayout ? 'pendiente' : 'pendiente_revision',
           notaAdmin: shouldAutoPayout
             ? 'Iniciando transferencia automática vía NOWPayments...'
@@ -447,6 +577,24 @@ export function SellerDashboard({
           lastOrderId: retiroId,
           updatedAt: serverTimestamp(),
         });
+
+        setAuditLogInTransaction(
+          tx,
+          {
+            tipo: 'RETIRO_SOLICITADO',
+            referenciaId: retiroId,
+            actorUid: usuario.uid,
+            actorNombre: usuario.displayName,
+            targetUid: usuario.uid,
+            montoUSD: Number(montoUSD.toFixed(2)),
+            detalle: `Solicitud de retiro ${retiroMetodo} a ${destino}. Neto a enviar: ${
+              withdrawalPreview.isCrypto
+                ? `${withdrawalPreview.netUSD.toFixed(2)} USDT`
+                : `${formatMoney(withdrawalPreview.netLocal, 'COP')}`
+            }.`,
+          },
+          `log_${retiroId}`
+        );
       });
 
       if (shouldAutoPayout) {
@@ -456,7 +604,7 @@ export function SellerDashboard({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               address: destino,
-              amount: Number(montoUSD.toFixed(2)),
+              amount: Number(withdrawalPreview.netUSD.toFixed(2)),
               currency: config.preferredNetwork || 'usdtbsc',
               retiroId,
             }),
@@ -475,13 +623,16 @@ export function SellerDashboard({
               updatedAt: serverTimestamp(),
             });
             setRetiroMsg(
-              `¡Retiro automático completado! Se enviaron ${montoUSD.toFixed(2)} USDT a tu billetera BEP20.`
+              `¡Retiro automático completado! Se enviaron ${withdrawalPreview.netUSD.toFixed(
+                2
+              )} USDT netos a tu billetera BEP20.`
             );
           } else {
             await updateDoc(doc(db, 'retiros', retiroId), {
               estado: 'pendiente_revision',
               notaAdmin: String(
-                payoutData.error || 'No se pudo completar el envío automático; pendiente de revisión manual.'
+                payoutData.error ||
+                  'No se pudo completar el envío automático; pendiente de revisión manual.'
               ).slice(0, 400),
               updatedAt: serverTimestamp(),
             });
@@ -543,7 +694,9 @@ export function SellerDashboard({
               <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
               <div className="text-xs text-slate-200 space-y-1">
                 <div className="font-semibold text-rose-300">Solicitud rechazada</div>
-                <p>{kycRequest?.notaAdmin || 'Documento ilegible o datos incompletos. Puedes reenviar.'}</p>
+                <p>
+                  {kycRequest?.notaAdmin || 'Documento ilegible o datos incompletos. Puedes reenviar.'}
+                </p>
               </div>
             </div>
           )}
@@ -669,21 +822,20 @@ export function SellerDashboard({
 
         <div className="bg-[#111722] border border-white/10 rounded-xl p-5 space-y-1">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Reputación y Ventas</span>
-            <BadgeCheck className="w-4 h-4 text-emerald-400" />
+            <span>Rango y Desempeño</span>
+            <Award className="w-4 h-4 text-[#F0B90B]" />
           </div>
-          <div className="text-2xl font-bold text-white font-mono-tabular">
-            {safeVentasCompletadas} ventas
-          </div>
+          <div className={`text-xl font-bold ${sellerTier.accentClass}`}>{sellerTier.label}</div>
           <div className="text-xs text-slate-400 font-mono-tabular">
-            Promedio: {safeCalificacion.toFixed(1)} / 5.0 ({safeTotalResenas} reseñas)
+            {safeVentasCompletadas} ventas · {safeCalificacion.toFixed(1)}/5 ({safeTotalResenas}) ·{' '}
+            {sellerDelivery.text}
           </div>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         {/* Publish new offer */}
-        <div className="lg:col-span-5 bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
+        <div className="lg:col-span-5 bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4 self-start">
           <h2 className="text-lg font-bold text-white">Publicar Nueva Oferta</h2>
           <form onSubmit={handleCreateOffer} className="space-y-3.5">
             <div className="grid grid-cols-2 gap-3">
@@ -813,48 +965,88 @@ export function SellerDashboard({
           </form>
         </div>
 
-        {/* My Offers + Withdrawals */}
+        {/* My Offers + Featured Monetization + Withdrawals */}
         <div className="lg:col-span-7 space-y-6">
           <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
-            <h2 className="text-lg font-bold text-white">Mis Ofertas ({myOffers.length})</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-bold text-white">Mis Ofertas ({myOffers.length})</h2>
+              <span className="text-[11px] text-slate-400">
+                Destacar {featuredDays} días: ${featuredPriceUSD.toFixed(2)} USD de saldo disponible
+              </span>
+            </div>
             {myOffers.length === 0 ? (
               <p className="text-xs text-slate-400">Aún no has publicado ofertas.</p>
             ) : (
               <div className="divide-y divide-white/5">
-                {myOffers.map((of) => (
-                  <div key={of.id} className="py-3 flex items-center justify-between gap-4">
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-white truncate">{of.titulo}</div>
-                      <div className="text-xs text-slate-400 font-mono-tabular">
-                        {of.juegoNombre} · {of.precioBase} {of.monedaBase} · Stock: {of.stock}
+                {myOffers.map((of) => {
+                  const isFeat = isOfferFeaturedActive(of);
+                  const untilDate = of.destacadaHasta?.toDate?.();
+                  return (
+                    <div
+                      key={of.id}
+                      className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <div className="text-sm font-medium text-white truncate">{of.titulo}</div>
+                          {isFeat && (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-[#F0B90B] font-semibold shrink-0">
+                              <Zap className="w-3 h-3" />
+                              Destacada{untilDate ? ` hasta ${untilDate.toLocaleDateString()}` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-400 font-mono-tabular">
+                          {of.juegoNombre} · {of.precioBase} {of.monedaBase} · Stock: {of.stock}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!isFeat && of.activa && (
+                          <button
+                            type="button"
+                            disabled={
+                              boostingOfferId === of.id || safeSaldoDisponible < featuredPriceUSD
+                            }
+                            onClick={() => void handleBoostOffer(of)}
+                            title={
+                              safeSaldoDisponible < featuredPriceUSD
+                                ? `Necesitas $${featuredPriceUSD.toFixed(2)} USD disponibles`
+                                : `Destacar por ${featuredDays} días`
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#F0B90B]/15 border border-[#F0B90B]/35 text-[#F0B90B] text-[11px] font-semibold hover:bg-[#F0B90B]/25 disabled:opacity-40 cursor-pointer"
+                          >
+                            <Zap className="w-3 h-3" />
+                            {boostingOfferId === of.id
+                              ? 'Activando...'
+                              : `Destacar (${featuredDays}d)`}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateStock(of, -1)}
+                          className="w-7 h-7 rounded bg-[#090D12] border border-white/10 text-xs text-slate-200 hover:border-white/30 cursor-pointer"
+                        >
+                          -
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateStock(of, 1)}
+                          className="w-7 h-7 rounded bg-[#090D12] border border-white/10 text-xs text-slate-200 hover:border-white/30 cursor-pointer"
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteOffer(of.id)}
+                          aria-label="Eliminar oferta"
+                          className="p-1.5 rounded text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateStock(of, -1)}
-                        className="w-7 h-7 rounded bg-[#090D12] border border-white/10 text-xs text-slate-200 hover:border-white/30 cursor-pointer"
-                      >
-                        -
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateStock(of, 1)}
-                        className="w-7 h-7 rounded bg-[#090D12] border border-white/10 text-xs text-slate-200 hover:border-white/30 cursor-pointer"
-                      >
-                        +
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteOffer(of.id)}
-                        aria-label="Eliminar oferta"
-                        className="p-1.5 rounded text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -862,7 +1054,15 @@ export function SellerDashboard({
           {/* Withdrawal request */}
           <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-white">Retirar Fondos</h2>
+              <div>
+                <h2 className="text-lg font-bold text-white">Retirar Fondos</h2>
+                <p className="text-[11px] text-slate-400">
+                  Tarifa de retiro: {retiroFeePct}% +{' '}
+                  {retiroMetodo === 'USDT_BSC' || retiroMetodo === 'BINANCE_USDT'
+                    ? `${retiroFeeFijoUSD} USDT`
+                    : `${formatMoney(retiroFeeFijoCOP, 'COP')}`}
+                </p>
+              </div>
               <span className="text-xs text-slate-400 font-mono-tabular">
                 Mínimo: ${minWithdrawUSD.toFixed(2)} USD
               </span>
@@ -913,6 +1113,30 @@ export function SellerDashboard({
                 }
                 className="px-3 py-2 rounded-lg bg-[#090D12] border border-white/10 text-xs text-white font-mono-tabular focus:outline-none focus:border-emerald-500"
               />
+
+              {withdrawalPreview && (
+                <div className="sm:col-span-3 p-3 rounded-lg bg-[#090D12] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-400">
+                    Descuento red ({retiroFeePct}% +{' '}
+                    {withdrawalPreview.isCrypto
+                      ? `${retiroFeeFijoUSD} USDT`
+                      : formatMoney(retiroFeeFijoCOP, 'COP')}
+                    ):{' '}
+                    <span className="font-mono-tabular text-slate-200">
+                      {withdrawalPreview.isCrypto
+                        ? `-${withdrawalPreview.feeUSD.toFixed(2)} USDT`
+                        : `-${formatMoney(withdrawalPreview.feeLocal, 'COP')}`}
+                    </span>
+                  </span>
+                  <span className="font-semibold text-emerald-400 font-mono-tabular">
+                    Recibirás neto:{' '}
+                    {withdrawalPreview.isCrypto
+                      ? `${Math.max(0, withdrawalPreview.netUSD).toFixed(2)} USDT`
+                      : formatMoney(Math.max(0, withdrawalPreview.netLocal), 'COP')}
+                  </span>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={retiroLoading || safeSaldoDisponible < minWithdrawUSD}
@@ -928,9 +1152,7 @@ export function SellerDashboard({
             </form>
             {retiroMsg && (
               <div
-                className={`text-xs ${
-                  retiroIsError ? 'text-rose-300' : 'text-emerald-300'
-                }`}
+                className={`text-xs ${retiroIsError ? 'text-rose-300' : 'text-emerald-300'}`}
               >
                 {retiroMsg}
               </div>

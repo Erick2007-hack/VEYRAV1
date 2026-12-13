@@ -23,6 +23,17 @@ export type EstadoRetiro =
   | 'aprobado'
   | 'rechazado';
 
+export type TipoLogAuditoria =
+  | 'PAGO_APROBADO'
+  | 'LIBERACION_ESCROW'
+  | 'DISPUTA_ABIERTA'
+  | 'DISPUTA_RESUELTA'
+  | 'RETIRO_SOLICITADO'
+  | 'RETIRO_PAGADO'
+  | 'RETIRO_RECHAZADO'
+  | 'BONO_REFERIDO'
+  | 'OFERTA_DESTACADA';
+
 export const CATEGORIAS_OFERTA: CategoriaOferta[] = [
   'Monedas',
   'Cuentas',
@@ -55,6 +66,16 @@ export interface ConfiguracionGeneral {
   autoWithdrawEnabled: boolean;
   maxAutoWithdrawUSD: number;
   minWithdrawUSD: number;
+  tiempoLiberacionEscrowHoras: number;
+  retiroFeePct: number;
+  retiroFeeFijoUSD: number;
+  retiroFeeFijoCOP: number;
+  referidosActivos: boolean;
+  referidoTipo: 'fijo' | 'porcentaje';
+  referidoBonoUSD: number;
+  referidoPorcentajeComision: number;
+  destacadoPrecioUSD: number;
+  destacadoDias: number;
   updatedAt?: Timestamp;
   updatedBy?: string;
 }
@@ -96,6 +117,14 @@ export interface Usuario {
   calificacionPromedio: number;
   totalResenas: number;
   ventasCompletadas: number;
+  tiempoEntregaPromedioMin?: number;
+  entregasMedidas?: number;
+  codigoReferido?: string;
+  referidoPor?: string;
+  referidoPorCodigo?: string;
+  bonoReferidoOtorgado?: boolean;
+  referidosCompletados?: number;
+  gananciasReferidosUSD?: number;
   online?: boolean;
   lastOrderId?: string;
   createdAt?: Timestamp;
@@ -110,6 +139,8 @@ export interface PerfilPublico {
   calificacionPromedio: number;
   totalResenas: number;
   ventasCompletadas: number;
+  tiempoEntregaPromedioMin?: number;
+  entregasMedidas?: number;
   online?: boolean;
   lastOrderId?: string;
   updatedAt?: Timestamp;
@@ -143,6 +174,7 @@ export interface Oferta {
   tiempoEntregaMin: number;
   stock: number;
   destacada: boolean;
+  destacadaHasta?: Timestamp;
   activa: boolean;
   lastOrderId?: string;
   createdAt?: Timestamp;
@@ -181,6 +213,10 @@ export interface Orden {
   motivoDisputa: string;
   resolucionAdmin: string;
   resenado: boolean;
+  pagadoAt?: Timestamp;
+  entregadoAt?: Timestamp;
+  completadoAt?: Timestamp;
+  tiempoEntregaRealMin?: number;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -210,10 +246,12 @@ export interface Resena {
 export interface IngresoAdmin {
   id: string;
   ordenId: string;
+  tipo?: 'comision_orden' | 'oferta_destacada';
   vendedorId: string;
   compradorId: string;
   comisionCompradorUSD: number;
   comisionVendedorUSD: number;
+  bonoReferidoUSD?: number;
   totalGananciaUSD: number;
   createdAt?: Timestamp;
 }
@@ -223,15 +261,51 @@ export interface Retiro {
   vendedorId: string;
   vendedorNombre: string;
   montoUSD: number;
+  comisionRetiroUSD?: number;
+  montoNetoRetiroUSD?: number;
   metodo: MetodoRetiro;
   cuentaDestino: string;
   tasaCOPSnapshot: number;
   montoLocalEstimado: number;
+  montoNetoLocalEstimado?: number;
   estado: EstadoRetiro;
   notaAdmin: string;
   payoutBatchId?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export interface ReferidoRegistro {
+  inviteeUid: string;
+  referrerUid: string;
+  inviteeNombre: string;
+  codigoUsado: string;
+  completado: boolean;
+  bonoUSD: number;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface FavoritoItem {
+  id: string;
+  tipo: 'oferta' | 'vendedor';
+  targetId: string;
+  titulo: string;
+  vendedorId: string;
+  vendedorNombre: string;
+  createdAt?: Timestamp;
+}
+
+export interface LogAuditoria {
+  id: string;
+  tipo: TipoLogAuditoria;
+  referenciaId: string;
+  actorUid: string;
+  actorNombre: string;
+  targetUid: string;
+  montoUSD: number;
+  detalle: string;
+  createdAt?: Timestamp;
 }
 
 export type PermisoAdmin =
@@ -240,6 +314,7 @@ export type PermisoAdmin =
   | 'kyc'
   | 'disputas'
   | 'juegos'
+  | 'auditoria'
   | 'config'
   | 'equipo';
 
@@ -249,7 +324,8 @@ export const ALL_ADMIN_PERMISSIONS: { id: PermisoAdmin; label: string }[] = [
   { id: 'kyc', label: 'Aprobar Vendedores (KYC)' },
   { id: 'disputas', label: 'Resolver Disputas y Órdenes' },
   { id: 'juegos', label: 'Gestionar Juegos y Destacadas' },
-  { id: 'config', label: 'Editar Tarifas, Pasarela y Pagos' },
+  { id: 'auditoria', label: 'Ver Logs de Auditoría' },
+  { id: 'config', label: 'Editar Tarifas, Referidos y Pasarela' },
   { id: 'equipo', label: 'Gestionar Admins y Usuarios' },
 ];
 
@@ -261,4 +337,3 @@ export interface AdminRegistry {
   addedBy?: string;
   createdAt?: Timestamp;
 }
-
