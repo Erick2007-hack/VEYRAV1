@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   query,
   runTransaction,
@@ -162,12 +163,6 @@ export function CheckoutModal({
           }
 
           const sellerRef = doc(db, 'usuarios', String(ordData.vendedorId));
-          const sellerSnap = await tx.get(sellerRef);
-          if (!sellerSnap.exists()) {
-            throw new Error('Cuenta del vendedor no encontrada.');
-          }
-
-          const currentRetenido = Number(sellerSnap.data().saldoRetenido || 0);
           const neto = Number(ordData.montoNetoVendedorUSD || 0);
 
           tx.update(ordRef, {
@@ -180,7 +175,7 @@ export function CheckoutModal({
           });
 
           tx.update(sellerRef, {
-            saldoRetenido: Number((currentRetenido + neto).toFixed(4)),
+            saldoRetenido: increment(neto),
             lastOrderId: ordenId,
             updatedAt: serverTimestamp(),
           });

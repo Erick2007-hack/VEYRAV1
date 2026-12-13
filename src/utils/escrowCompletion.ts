@@ -1,7 +1,7 @@
-import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import { doc, increment, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { ConfiguracionGeneral, Orden, TipoLogAuditoria } from '../types';
-import { setAuditLogInTransaction } from './auditLog';
+import { createAuditLogId, setAuditLogInTransaction } from './auditLog';
 import { DEFAULT_CONFIG } from './defaultCatalog';
 
 export interface CompleteEscrowParams {
@@ -36,11 +36,16 @@ export async function completeOrderEscrowTransaction({
   let deliveryMinutes: number | null = null;
 
   await runTransaction(db, async (tx) => {
-    const [ordSnap, sellerSnap, pubSnap, buyerSnap] = await Promise.all([
+    const isBuyerActor = actorUid === orden.compradorId;
+
+    // Only read documents the acting user is authorized to read under Zero-Trust PII isolation:
+    // - ordenes/{id}: readable by buyer, seller, and SuperAdmin
+    // - perfiles_publicos/{vendedorId}: public reputation & delivery metrics
+    // - usuarios/{compradorId}: only read when the buyer themselves is confirming
+    const [ordSnap, pubSnap, buyerSnap] = await Promise.all([
       tx.get(ordenRef),
-      tx.get(sellerRef),
       tx.get(sellerPublicRef),
-      tx.get(buyerRef),
+      isBuyerActor ? tx.get(buyerRef) : Promise.resolve(null),
     ]);
 
     if (!ordSnap.exists()) {
@@ -55,27 +60,27 @@ export async function completeOrderEscrowTransaction({
     ) {
       throw new Error('La orden ya fue finalizada o no admite liberación.');
     }
-    if (!sellerSnap.exists()) {
-      throw new Error('Cuenta de vendedor no encontrada.');
-    }
 
-    const sellerData = sellerSnap.data();
-    const buyerData = buyerSnap.exists() ? buyerSnap.data() : null;
+    const buyerData = buyerSnap && buyerSnap.exists() ? buyerSnap.data() : null;
+    const pubData = pubSnap.exists() ? pubSnap.data() : null;
 
     // Determine referral eligibility (first completed order of referred buyer)
     const referrerUid =
-      buyerData && typeof buyerData.referidoPor === 'string' && buyerData.referidoPor.length > 0
+      isBuyerActor &&
+      buyerData &&
+      typeof buyerData.referidoPor === 'string' &&
+      buyerData.referidoPor.length > 0
         ? buyerData.referidoPor
         : '';
     const alreadyGranted = Boolean(buyerData?.bonoReferidoOtorgado);
     const referidosActivos = config?.referidosActivos ?? DEFAULT_CONFIG.referidosActivos;
 
-    let referrerSnapData: Record<string, unknown> | null = null;
     const referrerRef = referrerUid ? doc(db, 'usuarios', referrerUid) : null;
     const referralRecordRef = referrerUid ? doc(db, 'referidos', orden.compradorId) : null;
-    let referralRecordExists = false;
+    let referralRecordExistsAndPending = false;
 
     if (
+      isBuyerActor &&
       referidosActivos &&
       referrerRef &&
       referralRecordRef &&
@@ -83,10 +88,9 @@ export async function completeOrderEscrowTransaction({
       referrerUid !== orden.vendedorId &&
       !alreadyGranted
     ) {
-      const [rSnap, recSnap] = await Promise.all([tx.get(referrerRef), tx.get(referralRecordRef)]);
-      if (rSnap.exists()) {
-        referrerSnapData = rSnap.data() as Record<string, unknown>;
-        referralRecordExists = recSnap.exists();
+      const recSnap = await tx.get(referralRecordRef);
+      if (recSnap.exists() && recSnap.data().completado === false) {
+        referralRecordExistsAndPending = true;
       }
     }
 
@@ -94,7 +98,7 @@ export async function completeOrderEscrowTransaction({
       (Number(ordData.comisionCompradorUSD || 0) + Number(ordData.comisionVendedorUSD || 0)).toFixed(4)
     );
 
-    if (referrerSnapData) {
+    if (referrerUid && !alreadyGranted && referidosActivos && grossProfitUSD > 0) {
       const refType = config?.referidoTipo || DEFAULT_CONFIG.referidoTipo;
       const rawBonus =
         refType === 'porcentaje'
@@ -112,15 +116,8 @@ export async function completeOrderEscrowTransaction({
     }
 
     const netoSeller = Number(ordData.montoNetoVendedorUSD || 0);
-    const newRetenido = Math.max(
-      0,
-      Number((Number(sellerData.saldoRetenido || 0) - netoSeller).toFixed(4))
-    );
-    const newDisponible = Number((Number(sellerData.saldoDisponible || 0) + netoSeller).toFixed(4));
-    const nextSales = Number(sellerData.ventasCompletadas || 0) + 1;
-
-    const prevDeliveries = Number(sellerData.entregasMedidas || 0);
-    const prevAvgDelivery = Number(sellerData.tiempoEntregaPromedioMin || 0);
+    const prevDeliveries = Number(pubData?.entregasMedidas || 0);
+    const prevAvgDelivery = Number(pubData?.tiempoEntregaPromedioMin || 0);
     const nextDeliveries = deliveryMinutes !== null ? prevDeliveries + 1 : prevDeliveries;
     const nextAvgDelivery =
       deliveryMinutes !== null
@@ -141,10 +138,11 @@ export async function completeOrderEscrowTransaction({
 
     tx.update(ordenRef, orderPatch);
 
+    // Atomic FieldValue.increment avoids reading another user's private PII document
     const sellerUpdate: Record<string, unknown> = {
-      saldoRetenido: newRetenido,
-      saldoDisponible: newDisponible,
-      ventasCompletadas: nextSales,
+      saldoRetenido: increment(-netoSeller),
+      saldoDisponible: increment(netoSeller),
+      ventasCompletadas: increment(1),
       lastOrderId: orden.id,
       updatedAt: serverTimestamp(),
     };
@@ -155,9 +153,8 @@ export async function completeOrderEscrowTransaction({
     tx.update(sellerRef, sellerUpdate);
 
     if (pubSnap.exists()) {
-      const pubData = pubSnap.data();
       const pubUpdate: Record<string, unknown> = {
-        ventasCompletadas: Number(pubData.ventasCompletadas || 0) + 1,
+        ventasCompletadas: increment(1),
         lastOrderId: orden.id,
         updatedAt: serverTimestamp(),
       };
@@ -180,15 +177,11 @@ export async function completeOrderEscrowTransaction({
       createdAt: serverTimestamp(),
     });
 
-    if (referrerSnapData && referrerRef && bonusGrantedUSD > 0) {
-      const refAvail = Number(referrerSnapData.saldoDisponible || 0);
-      const refCount = Number(referrerSnapData.referidosCompletados || 0);
-      const refEarn = Number(referrerSnapData.gananciasReferidosUSD || 0);
-
+    if (referrerRef && bonusGrantedUSD > 0) {
       tx.update(referrerRef, {
-        saldoDisponible: Number((refAvail + bonusGrantedUSD).toFixed(4)),
-        referidosCompletados: refCount + 1,
-        gananciasReferidosUSD: Number((refEarn + bonusGrantedUSD).toFixed(4)),
+        saldoDisponible: increment(bonusGrantedUSD),
+        referidosCompletados: increment(1),
+        gananciasReferidosUSD: increment(bonusGrantedUSD),
         lastOrderId: orden.id,
         updatedAt: serverTimestamp(),
       });
@@ -199,7 +192,7 @@ export async function completeOrderEscrowTransaction({
         updatedAt: serverTimestamp(),
       });
 
-      if (referralRecordRef && referralRecordExists) {
+      if (referralRecordRef && referralRecordExistsAndPending) {
         tx.update(referralRecordRef, {
           completado: true,
           bonoUSD: bonusGrantedUSD,
@@ -218,7 +211,7 @@ export async function completeOrderEscrowTransaction({
           montoUSD: bonusGrantedUSD,
           detalle: `Bono de referido acreditado por primera compra completada de ${orden.compradorNombre}.`,
         },
-        `ref_${orden.id}`
+        createAuditLogId(`ref_${orden.id.slice(-8)}`)
       );
     }
 
@@ -233,7 +226,7 @@ export async function completeOrderEscrowTransaction({
         montoUSD: netoSeller,
         detalle: `${reasonLabel}${deliveryMinutes !== null ? ` · Entrega real: ${deliveryMinutes} min` : ''}`,
       },
-      `rel_${orden.id}`
+      createAuditLogId(`rel_${orden.id.slice(-8)}`)
     );
 
     if (secondaryAudit) {
@@ -248,7 +241,7 @@ export async function completeOrderEscrowTransaction({
           montoUSD: netoSeller,
           detalle: secondaryAudit.detalle,
         },
-        `disp_${orden.id}`
+        createAuditLogId(`disp_${orden.id.slice(-8)}`)
       );
     }
   });

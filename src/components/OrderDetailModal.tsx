@@ -3,6 +3,7 @@ import {
   addDoc,
   collection,
   doc,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -17,11 +18,13 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   Loader2,
   Lock,
   RefreshCw,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Timer,
   Upload,
@@ -37,7 +40,7 @@ import type {
   PerfilPublico,
   Usuario,
 } from '../types';
-import { setAuditLogInTransaction } from '../utils/auditLog';
+import { createAuditLogId, setAuditLogInTransaction } from '../utils/auditLog';
 import { getLiveChatScamWarning, validateChatMessage } from '../utils/chatFilter';
 import { formatMoney, fromUSD } from '../utils/currency';
 import { DEFAULT_CONFIG } from '../utils/defaultCatalog';
@@ -97,10 +100,12 @@ export function OrderDetailModal({
   const [showDisputeForm, setShowDisputeForm] = useState(false);
   const [motivoDisputa, setMotivoDisputa] = useState('');
 
-  // Review state (buyer after completado)
+  // Review & confirmation guard state
   const [estrellas, setEstrellas] = useState(5);
   const [comentarioResena, setComentarioResena] = useState('');
   const [submittingAction, setSubmittingAction] = useState(false);
+  const [confirmStepOpen, setConfirmStepOpen] = useState(false);
+  const [confirmChecked, setConfirmChecked] = useState(false);
   const [actionError, setActionError] = useState('');
   const [liveNpStatus, setLiveNpStatus] = useState('');
   const [checkingNp, setCheckingNp] = useState(false);
@@ -132,6 +137,8 @@ export function OrderDetailModal({
     setLiveNpStatus('');
     setActionError('');
     setChatError('');
+    setConfirmStepOpen(false);
+    setConfirmChecked(false);
 
     if (!ordenId) {
       setOrden(null);
@@ -258,14 +265,10 @@ export function OrderDetailModal({
             await runTransaction(db, async (tx) => {
               const ordRef = doc(db, 'ordenes', targetOrden.id);
               const sellerRef = doc(db, 'usuarios', targetOrden.vendedorId);
-              const [ordSnap, sellerSnap] = await Promise.all([tx.get(ordRef), tx.get(sellerRef)]);
+              const ordSnap = await tx.get(ordRef);
               if (!ordSnap.exists() || ordSnap.data().estado !== 'verificando_pago') {
                 return;
               }
-              if (!sellerSnap.exists()) {
-                throw new Error('Vendedor no encontrado.');
-              }
-              const currentRetenido = Number(sellerSnap.data().saldoRetenido || 0);
               tx.update(ordRef, {
                 estado: 'pagado_retenido',
                 nowpaymentsStatus: nextStatus,
@@ -275,7 +278,7 @@ export function OrderDetailModal({
                 updatedAt: serverTimestamp(),
               });
               tx.update(sellerRef, {
-                saldoRetenido: Number((currentRetenido + targetOrden.montoNetoVendedorUSD).toFixed(4)),
+                saldoRetenido: increment(targetOrden.montoNetoVendedorUSD),
                 lastOrderId: targetOrden.id,
                 updatedAt: serverTimestamp(),
               });
@@ -291,7 +294,7 @@ export function OrderDetailModal({
                   montoUSD: targetOrden.totalPagadoUSD,
                   detalle: `Autopago NOWPayments confirmado (${nextStatus}).`,
                 },
-                `pay_${targetOrden.id}`
+                createAuditLogId(`pay_${targetOrden.id.slice(-8)}`)
               );
             });
             playNotificationSound('order');
@@ -447,11 +450,53 @@ export function OrderDetailModal({
           ? `Escrow liberado automáticamente al cumplirse ${escrowHours} horas tras la entrega sin disputa.`
           : undefined,
       });
+      setConfirmStepOpen(false);
+      setConfirmChecked(false);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Error liberando fondos Escrow.');
     } finally {
       setSubmittingAction(false);
     }
+  };
+
+  const handleDownloadReceipt = () => {
+    const localFormatted = formatMoney(
+      fromUSD(Number(orden?.totalPagadoUSD ?? 0), currency, config?.tasaCOP ?? 4200),
+      currency
+    );
+    const createdStr = orden.createdAt?.toDate?.()?.toLocaleString?.() || 'Registrado';
+    const completedStr = orden.completadoAt?.toDate?.()?.toLocaleString?.() || 'Completado';
+    const lines = [
+      '====================================================',
+      '        VEYRA MARKETPLACE · COMPROBANTE ESCROW      ',
+      '====================================================',
+      `Orden ID          : ${orden.id}`,
+      `Estado Final      : COMPLETADO · ESCROW LIBERADO`,
+      `Juego / Categoría : ${orden.juegoNombre} · ${orden.categoria}`,
+      `Oferta            : ${orden.ofertaTitulo}`,
+      `Cantidad          : ${orden.cantidad}`,
+      `Total Pagado      : ${Number(orden.totalPagadoUSD ?? 0).toFixed(2)} USDT (${localFormatted})`,
+      `Método de Pago    : ${orden.metodoPago}`,
+      `Referencia Pago   : ${orden.referenciaPago}`,
+      `Comprador         : ${orden.compradorNombre}`,
+      `Vendedor          : ${orden.vendedorNombre}`,
+      `Fecha Creación    : ${createdStr}`,
+      `Fecha Liberación  : ${completedStr}`,
+      ...(orden.tiempoEntregaRealMin !== undefined
+        ? [`Entrega Real      : ${orden.tiempoEntregaRealMin} min`]
+        : []),
+      '====================================================',
+      'Comprobante generado automáticamente por Veyra.',
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `veyra_comprobante_${orden.id.slice(-8)}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const handleOpenDispute = async (e: React.FormEvent) => {
@@ -509,11 +554,9 @@ export function OrderDetailModal({
       const pubRef = doc(db, 'perfiles_publicos', orden.vendedorId);
 
       await runTransaction(db, async (tx) => {
-        const [sellerSnap, pubSnap] = await Promise.all([tx.get(sellerRef), tx.get(pubRef)]);
-        if (!sellerSnap.exists()) throw new Error('Vendedor no encontrado.');
-
-        const prevAvg = Number(sellerSnap.data().calificacionPromedio || 0);
-        const prevCount = Number(sellerSnap.data().totalResenas || 0);
+        const pubSnap = await tx.get(pubRef);
+        const prevAvg = Number(pubSnap.exists() ? pubSnap.data().calificacionPromedio || 0 : 0);
+        const prevCount = Number(pubSnap.exists() ? pubSnap.data().totalResenas || 0 : 0);
         const nextCount = prevCount + 1;
         const nextAvg = Number(((prevAvg * prevCount + estrellas) / nextCount).toFixed(2));
 
@@ -535,7 +578,7 @@ export function OrderDetailModal({
 
         tx.update(sellerRef, {
           calificacionPromedio: nextAvg,
-          totalResenas: nextCount,
+          totalResenas: increment(1),
           lastOrderId: orden.id,
           updatedAt: serverTimestamp(),
         });
@@ -575,6 +618,65 @@ export function OrderDetailModal({
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {/* 4-Stage Visual Escrow Progress Timeline */}
+          {(() => {
+            const steps = ['Pago', 'Escrow', 'Entrega', 'Completado'];
+            const isException =
+              orden.estado === 'en_disputa' ||
+              orden.estado === 'reembolsado' ||
+              orden.estado === 'pago_rechazado';
+            const activeIndex =
+              orden.estado === 'verificando_pago'
+                ? 0
+                : orden.estado === 'pagado_retenido'
+                ? 1
+                : orden.estado === 'entregado_por_vendedor'
+                ? 2
+                : orden.estado === 'completado'
+                ? 4
+                : 1;
+            return (
+              <div className="bg-[#090D12] border border-white/10 rounded-lg p-3 space-y-2">
+                <div className="grid grid-cols-4 gap-1.5">
+                  {steps.map((stepLabel, idx) => {
+                    const done = !isException && activeIndex > idx;
+                    const current = !isException && activeIndex === idx;
+                    return (
+                      <div key={stepLabel} className="space-y-1">
+                        <div
+                          className={`h-1.5 rounded-sm transition-colors ${
+                            isException
+                              ? idx <= 1
+                                ? 'bg-rose-500/70'
+                                : 'bg-white/10'
+                              : done
+                              ? 'bg-emerald-500'
+                              : current
+                              ? 'bg-[#F0B90B]'
+                              : 'bg-white/10'
+                          }`}
+                        />
+                        <div
+                          className={`text-[10px] font-medium truncate ${
+                            isException && idx <= 1
+                              ? 'text-rose-300'
+                              : done
+                              ? 'text-emerald-400'
+                              : current
+                              ? 'text-[#F0B90B]'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {idx + 1}. {stepLabel}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-2 gap-3 text-xs bg-[#090D12] p-4 rounded-lg border border-white/5">
             <div>
@@ -807,6 +909,17 @@ export function OrderDetailModal({
             </div>
           )}
 
+          {orden.estado === 'completado' && (
+            <button
+              type="button"
+              onClick={handleDownloadReceipt}
+              className="w-full flex items-center justify-center gap-2 py-2 px-4 rounded-lg bg-[#090D12] border border-emerald-500/30 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/10 transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Descargar Comprobante Escrow (.txt)
+            </button>
+          )}
+
           {actionError && (
             <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
               {actionError}
@@ -861,17 +974,64 @@ export function OrderDetailModal({
           {/* Buyer actions: Confirm reception or Report problem */}
           {isBuyer && (orden.estado === 'pagado_retenido' || orden.estado === 'entregado_por_vendedor') && (
             <div className="space-y-2.5 pt-2 border-t border-white/10">
-              {orden.estado === 'entregado_por_vendedor' && (
-                <button
-                  type="button"
-                  disabled={submittingAction}
-                  onClick={() => void handleConfirmReception(false)}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {submittingAction ? 'Liberando Escrow...' : 'Confirmar Recepción y Liberar Pago'}
-                </button>
-              )}
+              {orden.estado === 'entregado_por_vendedor' &&
+                (!confirmStepOpen ? (
+                  <button
+                    type="button"
+                    disabled={submittingAction}
+                    onClick={() => {
+                      setConfirmChecked(false);
+                      setConfirmStepOpen(true);
+                    }}
+                    className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    Confirmar Recepción y Liberar Pago
+                  </button>
+                ) : (
+                  <div className="p-3.5 rounded-lg bg-[#090D12] border border-emerald-500/40 space-y-3">
+                    <div className="flex items-start gap-2 text-xs text-emerald-200">
+                      <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>
+                        Al confirmar, los fondos retenidos se transfieren de forma irreversible al
+                        saldo disponible del vendedor.
+                      </span>
+                    </div>
+                    <label className="flex items-start gap-2 text-xs text-slate-200 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={confirmChecked}
+                        onChange={(e) => setConfirmChecked(e.target.checked)}
+                        className="mt-0.5 accent-emerald-500"
+                      />
+                      <span>
+                        Verifiqué dentro del juego que recibí exactamente lo comprado y funciona sin
+                        inconvenientes.
+                      </span>
+                    </label>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={!confirmChecked || submittingAction}
+                        onClick={() => void handleConfirmReception(false)}
+                        className="flex-1 py-2 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 disabled:opacity-45 cursor-pointer"
+                      >
+                        {submittingAction ? 'Liberando Escrow...' : 'Sí, Liberar Escrow Ahora'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submittingAction}
+                        onClick={() => {
+                          setConfirmStepOpen(false);
+                          setConfirmChecked(false);
+                        }}
+                        className="px-3 py-2 rounded-lg bg-white/5 text-slate-300 text-xs hover:text-white cursor-pointer"
+                      >
+                        Volver
+                      </button>
+                    </div>
+                  </div>
+                ))}
 
               {!showDisputeForm ? (
                 <button
@@ -1045,6 +1205,32 @@ export function OrderDetailModal({
                 <div className="flex items-start gap-2 text-[11px] text-amber-200 bg-rose-500/15 px-3 py-2 rounded-lg border border-rose-500/30">
                   <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                   <span>{liveChatWarning || chatError}</span>
+                </div>
+              )}
+              {(isBuyer || isSeller) && (
+                <div className="flex flex-wrap gap-1.5">
+                  {(isBuyer
+                    ? [
+                        'Estoy en línea listo para recibir en el juego.',
+                        'Mi usuario o ID dentro del juego es: ',
+                      ]
+                    : [
+                        'Estoy en línea, ¿me confirmas tu ID en el juego?',
+                        'Pedido entregado, por favor revisa y confirma recepción.',
+                      ]
+                  ).map((tpl) => (
+                    <button
+                      key={tpl}
+                      type="button"
+                      onClick={() => {
+                        setChatText(tpl);
+                        if (chatError) setChatError('');
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-[#090D12] border border-white/10 text-[11px] text-slate-300 hover:border-emerald-500/40 hover:text-white transition-colors cursor-pointer"
+                    >
+                      {tpl}
+                    </button>
+                  ))}
                 </div>
               )}
               <div className="flex items-center gap-2">

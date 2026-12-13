@@ -246,6 +246,7 @@ export default function App() {
   const [selectedGameId, setSelectedGameId] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<CategoriaOferta | 'Todas'>('Todas');
   const [onlyVerified, setOnlyVerified] = useState(false);
+  const [onlyOnline, setOnlyOnline] = useState(false);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [sortBy, setSortBy] = useState<CatalogSort>('recomendados');
   const lastOnlineWrittenRef = useRef<boolean | null>(null);
@@ -885,6 +886,7 @@ export default function App() {
       selectedGameId !== 'all' ||
       selectedCategory !== 'Todas' ||
       onlyVerified ||
+      onlyOnline ||
       onlyFavorites
   );
 
@@ -893,6 +895,7 @@ export default function App() {
     setSelectedGameId('all');
     setSelectedCategory('Todas');
     setOnlyVerified(false);
+    setOnlyOnline(false);
     setOnlyFavorites(false);
   };
 
@@ -931,6 +934,9 @@ export default function App() {
       if (selectedGameId !== 'all' && of.juegoId !== selectedGameId) return false;
       if (selectedCategory !== 'Todas' && of.categoria !== selectedCategory) return false;
       if (onlyVerified && !(publicProfiles[of.vendedorId]?.verificado ?? of.vendedorVerificado)) {
+        return false;
+      }
+      if (onlyOnline && publicProfiles[of.vendedorId]?.online !== true) {
         return false;
       }
       if (onlyFavorites && !favoriteOfferTargetIds.has(of.id)) {
@@ -976,6 +982,7 @@ export default function App() {
     selectedGameId,
     selectedCategory,
     onlyVerified,
+    onlyOnline,
     onlyFavorites,
     favoriteOfferTargetIds,
     searchQuery,
@@ -1240,6 +1247,23 @@ export default function App() {
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
                     Solo Verificados
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOnlyOnline((v) => !v)}
+                    className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                      onlyOnline
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-[#111722] border-white/10 text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        onlyOnline ? 'bg-emerald-400' : 'bg-emerald-500/70'
+                      }`}
+                    />
+                    En Línea
                   </button>
 
                   {usuario && (

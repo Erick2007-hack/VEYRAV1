@@ -24,6 +24,8 @@ import {
   Download,
   History,
   Lock,
+  PauseCircle,
+  PlayCircle,
   Plus,
   ShieldAlert,
   Trash2,
@@ -91,6 +93,8 @@ export function SellerDashboard({
   const [offerLoading, setOfferLoading] = useState(false);
   const [offerMsg, setOfferMsg] = useState('');
   const [boostingOfferId, setBoostingOfferId] = useState<string | null>(null);
+  const [bulkPausing, setBulkPausing] = useState(false);
+  const [sellerOwnOffers, setSellerOwnOffers] = useState<Oferta[] | null>(null);
 
   // Withdrawals
   const [retiros, setRetiros] = useState<Retiro[]>([]);
@@ -108,7 +112,10 @@ export function SellerDashboard({
   }, [juegos, juegoId]);
 
   useEffect(() => {
-    if (!usuario) return;
+    if (!usuario) {
+      setSellerOwnOffers(null);
+      return;
+    }
     const unsubKyc = onSnapshot(
       doc(db, 'solicitudes_kyc', usuario.uid),
       (snap) => {
@@ -135,17 +142,35 @@ export function SellerDashboard({
       (err) => console.error('Error cargando retiros del vendedor:', err)
     );
 
+    const ownOffersQ = query(
+      collection(db, 'ofertas'),
+      where('vendedorId', '==', usuario.uid),
+      limit(60)
+    );
+    const unsubOwnOffers = onSnapshot(
+      ownOffersQ,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Oferta, 'id'>) }))
+          .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setSellerOwnOffers(list);
+      },
+      (err) => console.error('Error cargando mis ofertas:', err)
+    );
+
     return () => {
       unsubKyc();
       unsubRetiros();
+      unsubOwnOffers();
     };
   }, [usuario?.uid]);
 
   const canSell = usuario ? usuario.verificado || usuario.rol === 'superadmin' : false;
-  const myOffers = useMemo(
-    () => (usuario ? ofertas.filter((o) => o.vendedorId === usuario.uid) : []),
-    [ofertas, usuario]
-  );
+  const myOffers = useMemo(() => {
+    if (!usuario) return [];
+    if (sellerOwnOffers !== null) return sellerOwnOffers;
+    return ofertas.filter((o) => o.vendedorId === usuario.uid);
+  }, [sellerOwnOffers, ofertas, usuario]);
 
   const walletTransactions = useMemo(() => {
     const safeSellerOrders = Array.isArray(sellerOrders) ? sellerOrders : [];
@@ -459,6 +484,43 @@ export function SellerDashboard({
     }
   };
 
+  const handleToggleOfferActive = async (oferta: Oferta) => {
+    try {
+      await updateDoc(doc(db, 'ofertas', oferta.id), {
+        activa: !oferta.activa,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `ofertas/${oferta.id}`);
+    }
+  };
+
+  const handleToggleAllOffers = async (nextActive: boolean) => {
+    const targets = myOffers.filter((o) => o.activa !== nextActive);
+    if (targets.length === 0) return;
+    setBulkPausing(true);
+    setOfferMsg('');
+    try {
+      const batch = writeBatch(db);
+      for (const of of targets) {
+        batch.update(doc(db, 'ofertas', of.id), {
+          activa: nextActive,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      setOfferMsg(
+        nextActive
+          ? `Se reactivaron ${targets.length} ofertas en el catálogo público.`
+          : `Modo Ausente activado: ${targets.length} ofertas pausadas temporalmente.`
+      );
+    } catch (err) {
+      setOfferMsg(err instanceof Error ? err.message : 'No se pudieron actualizar las ofertas.');
+    } finally {
+      setBulkPausing(false);
+    }
+  };
+
   const handleDeleteOffer = async (ofertaId: string) => {
     try {
       await deleteDoc(doc(db, 'ofertas', ofertaId));
@@ -470,8 +532,8 @@ export function SellerDashboard({
   const minWithdrawUSD = Math.max(1, Number(config?.minWithdrawUSD ?? 5) || 5);
   const maxAutoWithdrawUSD = Math.max(1, Number(config?.maxAutoWithdrawUSD ?? 50) || 50);
   const autoWithdrawActive = config?.autoWithdrawEnabled ?? true;
-  const safeSaldoDisponible = Number(usuario?.saldoDisponible ?? 0) || 0;
-  const safeSaldoRetenido = Number(usuario?.saldoRetenido ?? 0) || 0;
+  const safeSaldoDisponible = Math.max(0, Number(usuario?.saldoDisponible ?? 0) || 0);
+  const safeSaldoRetenido = Math.max(0, Number(usuario?.saldoRetenido ?? 0) || 0);
   const safeVentasCompletadas = Number(usuario?.ventasCompletadas ?? 0) || 0;
   const safeCalificacion = Number(usuario?.calificacionPromedio ?? 0) || 0;
   const safeTotalResenas = Number(usuario?.totalResenas ?? 0) || 0;
@@ -969,10 +1031,37 @@ export function SellerDashboard({
         <div className="lg:col-span-7 space-y-6">
           <div className="bg-[#111722] border border-white/10 rounded-xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-white">Mis Ofertas ({myOffers.length})</h2>
-              <span className="text-[11px] text-slate-400">
-                Destacar {featuredDays} días: ${featuredPriceUSD.toFixed(2)} USD de saldo disponible
-              </span>
+              <div>
+                <h2 className="text-lg font-bold text-white">Mis Ofertas ({myOffers.length})</h2>
+                <span className="text-[11px] text-slate-400">
+                  Destacar {featuredDays} días: ${featuredPriceUSD.toFixed(2)} USD de saldo disponible
+                </span>
+              </div>
+              {myOffers.length > 0 && (
+                <div className="flex items-center gap-2">
+                  {myOffers.some((o) => o.activa) ? (
+                    <button
+                      type="button"
+                      disabled={bulkPausing}
+                      onClick={() => void handleToggleAllOffers(false)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] font-semibold hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <PauseCircle className="w-3.5 h-3.5" />
+                      Modo Ausente (Pausar)
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={bulkPausing}
+                      onClick={() => void handleToggleAllOffers(true)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                    >
+                      <PlayCircle className="w-3.5 h-3.5" />
+                      Reactivar Todas
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
             {myOffers.length === 0 ? (
               <p className="text-xs text-slate-400">Aún no has publicado ofertas.</p>
@@ -984,11 +1073,18 @@ export function SellerDashboard({
                   return (
                     <div
                       key={of.id}
-                      className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className={`py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        !of.activa ? 'opacity-70' : ''
+                      }`}
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <div className="text-sm font-medium text-white truncate">{of.titulo}</div>
+                          {!of.activa && (
+                            <span className="text-[11px] text-amber-300 font-semibold shrink-0">
+                              · Pausada
+                            </span>
+                          )}
                           {isFeat && (
                             <span className="inline-flex items-center gap-1 text-[11px] text-[#F0B90B] font-semibold shrink-0">
                               <Zap className="w-3 h-3" />
@@ -1000,7 +1096,7 @@ export function SellerDashboard({
                           {of.juegoNombre} · {of.precioBase} {of.monedaBase} · Stock: {of.stock}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         {!isFeat && of.activa && (
                           <button
                             type="button"
@@ -1023,6 +1119,28 @@ export function SellerDashboard({
                         )}
                         <button
                           type="button"
+                          onClick={() => void handleToggleOfferActive(of)}
+                          title={of.activa ? 'Pausar oferta' : 'Reactivar oferta'}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border cursor-pointer ${
+                            of.activa
+                              ? 'bg-[#090D12] border-white/10 text-slate-300 hover:border-amber-500/40 hover:text-amber-300'
+                              : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25'
+                          }`}
+                        >
+                          {of.activa ? (
+                            <>
+                              <PauseCircle className="w-3 h-3" />
+                              Pausar
+                            </>
+                          ) : (
+                            <>
+                              <PlayCircle className="w-3 h-3" />
+                              Activar
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleUpdateStock(of, -1)}
                           className="w-7 h-7 rounded bg-[#090D12] border border-white/10 text-xs text-slate-200 hover:border-white/30 cursor-pointer"
                         >
@@ -1034,6 +1152,14 @@ export function SellerDashboard({
                           className="w-7 h-7 rounded bg-[#090D12] border border-white/10 text-xs text-slate-200 hover:border-white/30 cursor-pointer"
                         >
                           +
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateStock(of, 5)}
+                          title="Reabastecer +5 unidades"
+                          className="px-2 h-7 rounded bg-[#090D12] border border-white/10 text-[11px] font-mono-tabular text-emerald-400 hover:border-emerald-500/40 cursor-pointer"
+                        >
+                          +5
                         </button>
                         <button
                           type="button"
